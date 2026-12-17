@@ -80,7 +80,8 @@ function problems(tab) {
   return out
 }
 // Only versions the stack still has: a removed one has no tab where its problem could be fixed.
-const allProblems = () => ['base', ...ctx.S.versions.map(v => v.tag)].filter(t => P.files[t]).flatMap(problems)
+const activeTabs = () => ['base', ...ctx.S.versions.map(v => v.tag)].filter(t => P.files[t])
+const allProblems = () => activeTabs().flatMap(problems)
 const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
 function scalar(doc, v) {
   const n = doc.createNode(v)
@@ -409,10 +410,10 @@ function rename(f, i, from, to) {
     for (const sec of cfg().sections) for (const tf of sec.fields) for (const c of tf.cols ?? []) {
       if (c.type !== 'zone') continue
       const rows = field(tf).value ?? []
-      if (!rows.some(r => r?.[c.k] === from)) continue
+      if (!rows.some(r => String(r?.[c.k]) === from)) continue
       // Countries inherited from base become this version's own, as with „Upravit jen pro…“; base stays untouched.
       if (!doc.hasIn(tf.path)) doc.setIn(tf.path, list(doc, rows))
-      for (const [ri, r] of rows.entries()) if (r?.[c.k] === from) setValue(doc, [...tf.path, ri, c.k], to)
+      for (const [ri, r] of rows.entries()) if (String(r?.[c.k]) === from) setValue(doc, [...tf.path, ri, c.k], to)
     }
   }
   touch()
@@ -452,7 +453,7 @@ async function sameOnDisk(target) {
 async function save() {
   if (P.invalid.size) return false
   await loadVersions()
-  for (const f of Object.values(P.files)) {
+  for (const f of Object.values(P.files).filter(f => f.dirty || activeTabs().some(t => P.files[t] === f))) {
     let disk
     try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — nic jsem neuložil.`, 'e'); return false }
     if (disk !== f.original) {
