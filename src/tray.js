@@ -7,14 +7,13 @@ let last = ''
 
 // Menu bar item: how many versions run, start/stop and links per version.
 export async function updateTray(stack, S, act) {
-  if (!S.docker) return
   const on = S.versions.filter(v => S.cont[v.tag] === 'running')
-  const key = JSON.stringify([on.map(v => v.tag), S.versions.map(v => v.tag)])
+  const key = JSON.stringify([S.docker, on.map(v => v.tag), S.versions.map(v => v.tag)])
   if (key === last && tray) return
   last = key
 
   const items = []
-  for (const v of S.versions) {
+  for (const v of S.docker ? S.versions : []) {
     const r = S.cont[v.tag] === 'running'
     const sub = [await MenuItem.new({ text: r ? 'Zastavit' : 'Spustit', action: () => (r ? act.stop : act.start)(v.tag) })]
     if (r) {
@@ -23,11 +22,11 @@ export async function updateTray(stack, S, act) {
     }
     items.push(await Submenu.new({ text: `${v.tag} — ${r ? 'běží' : 'zastaveno'}`, items: sub }))
   }
-  items.push(await PredefinedMenuItem.new({ item: 'Separator' }))
+  if (items.length) items.push(await PredefinedMenuItem.new({ item: 'Separator' }))
   items.push(await MenuItem.new({ text: 'Otevřít panel', action: async () => { const w = getCurrentWindow(); await w.show(); await w.setFocus() } }))
   const menu = await Menu.new({ items })
-  const title = `${stack.short} ${on.length}/${S.versions.length}`
-  const tooltip = on.length ? 'Běží: ' + on.map(v => v.tag).join(', ') : 'Nic neběží'
+  const title = S.docker ? `${stack.short} ${on.length}/${S.versions.length}` : `${stack.short} –`
+  const tooltip = !S.docker ? 'Stav Dockeru nejde zjistit' : on.length ? 'Běží: ' + on.map(v => v.tag).join(', ') : 'Nic neběží'
 
   // A reloaded page finds the item it created before instead of adding a second one.
   if (!tray) tray = await TrayIcon.getById('devpanel')

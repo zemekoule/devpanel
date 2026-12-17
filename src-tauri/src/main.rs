@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
@@ -81,13 +82,41 @@ fn resolve(path: String) -> Result<String, String> {
     std::fs::canonicalize(expand(&path)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
 }
 
+fn read_all(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stream.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+// Runs to the end and returns all output; after `timeout` seconds it stops the command (code is then None).
 #[tauri::command]
-async fn exec(script: String, cwd: String) -> Result<Output, String> {
+async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Output, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let out = shell(&script, &cwd).output().map_err(|e| e.to_string())?;
-        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&out.stderr));
-        Ok(Output { out: text, code: out.status.code() })
+        let mut child = shell(&script, &cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let out = read_all(child.stdout.take().expect("piped stdout"));
+        let err = read_all(child.stderr.take().expect("piped stderr"));
+        let deadline = timeout.map(|s| Instant::now() + Duration::from_secs(s));
+        let code = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status.code();
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                kill_group(child.id());
+                let _ = child.wait();
+                break None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let mut text = out.join().unwrap_or_default();
+        text.push_str(&err.join().unwrap_or_default());
+        Ok(Output { out: text, code })
     })
     .await
     .map_err(|e| e.to_string())?

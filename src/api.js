@@ -22,7 +22,7 @@ export const api = inApp ? {
   listDir: path => invoke('list_dir', { path }),
   exists: path => invoke('exists', { path }),
   resolve: path => invoke('resolve', { path }),
-  exec: (script, cwd) => invoke('exec', { script, cwd }),
+  exec: (script, cwd, timeout) => invoke('exec', { script, cwd, timeout }),
   spawn(script, cwd, onData, onExit) {
     const id = ++seq
     handlers[id] = { onData, onExit }

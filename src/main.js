@@ -70,9 +70,16 @@ docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOW
 docker ps -a --format '{{.Names}}\t{{.State}}'
 echo __PORT__; docker port dev_traefik 80 2>/dev/null
 echo __NET__; docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' dev_traefik 2>/dev/null; true`
-async function refresh() {
-  const r = await api.exec(STATUS, S.root).catch(err => ({ out: String(err), code: -1 }))
-  if (r.out.includes('__NO_CLI__')) { S.docker = null; S.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).' }
+// One status probe at a time: a slow Docker must not pile up shells or let an older answer win.
+let inFlight = null
+function refresh() {
+  if (!inFlight) inFlight = probe().finally(() => { inFlight = null })
+  return inFlight
+}
+async function probe() {
+  const r = await api.exec(STATUS, S.root, 15).catch(err => ({ out: String(err), code: -1 }))
+  if (r.code === null && !r.out.includes('__PORT__')) { S.docker = null; S.err = 'Docker neodpověděl do 15 s.' }
+  else if (r.out.includes('__NO_CLI__')) { S.docker = null; S.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).' }
   else if (r.out.includes('__DOCKER_DOWN__')) S.docker = false
   else if (!r.out.includes('__PORT__')) { S.docker = null; S.err = r.out.trim().split('\n').pop() || 'neznámá chyba' }
   else {
@@ -83,9 +90,11 @@ async function refresh() {
     S.cont = Object.fromEntries(ps.trim().split('\n').filter(Boolean).map(l => l.split('\t')))
     S.traefik = S.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
   }
+  if (S.docker !== true) { S.cont = {}; S.traefik = null }
   for (const v of S.versions) S.vstate[v.tag] = await stack.versionState(api, S.root, v.tag)
   const inst = await api.listDir(S.root + '/instances').catch(() => [])
-  S.inst = inst.filter(e => e.is_dir).map(e => e.name)
+  // Names end up in make command lines; the stack itself only creates [a-z0-9] tags.
+  S.inst = inst.filter(e => e.is_dir && /^[a-z0-9]+$/.test(e.name)).map(e => e.name)
   S.updated = new Date()
   render(false)
   if (inApp) updateTray(stack, S, { start: t => run(mk('up', t), t), stop: t => run(mk('down', t), t), open: url => api.openUrl(url) })
@@ -122,7 +131,7 @@ function render(full = true) {
   $('#vt').textContent = stack.name + ' · ' + (S.view === 'commands' ? 'Příkazy' : 'Přehled')
   $('#upd').textContent = S.updated ? 'aktualizováno ' + S.updated.toLocaleTimeString('cs-CZ') : ''
   // A refresh must not wipe what the user picked or typed in the command rows.
-  if (!full && S.view === 'commands') return
+  if (!full && S.view === 'commands') return syncTargets()
   if (S.view === 'missing') return
   const keep = document.activeElement?.id === 'cf'
   put($('#view'), S.view === 'commands' ? commands() : overview())
@@ -155,6 +164,17 @@ function overview() {
     return `<div class="inst"><i class="dot ${on ? 'on' : ''}"></i><b>${esc(t)}</b><span class="grow meta">${on ? 'běží' : 'zastaveno'}</span>${on ? `<span class="links"><a href="${stack.url(esc(t))}">Obchod ↗</a></span>` : ''}<button class="btn" type="button" data-idown="${esc(t)}" ${S.busy[t] ? 'disabled' : ''}>Shodit</button></div>`
   }).join('') : '<div class="inst meta">Žádný agent teď nemá vlastní instanci.</div>'
   return h
+}
+// Keeps the version pickers current without touching what the user picked or typed.
+function syncTargets() {
+  for (const sel of document.querySelectorAll('select[id^="cv"]')) {
+    const c = stack.commands[+sel.id.slice(2)]
+    const tags = [...S.versions.map(v => v.tag), ...(c.inst ? S.inst : [])]
+    const have = [...sel.options].map(o => o.value)
+    if (have.join() === tags.join()) continue
+    const keep = tags.includes(sel.value) ? sel.value : stack.primary(S.env)
+    sel.innerHTML = tags.map(t => `<option ${t === keep ? 'selected' : ''}>${esc(t)}</option>`).join('')
+  }
 }
 function commands() {
   const f = S.filter.toLowerCase(), C = stack.commands
@@ -285,7 +305,8 @@ let timer = null
 async function boot() {
   clearInterval(timer)
   S.root = await api.resolve(store.get(rootKey) || stack.defaultRoot).catch(() => '')
-  shell()
+  // Rebuild only the first time: the console and stop buttons of running commands must survive a settings change.
+  if (!$('#view')) shell()
   if (!S.root || !(await api.exists(S.root + '/Makefile').catch(() => false))) {
     S.view = 'missing'
     render()
