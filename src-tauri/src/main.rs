@@ -108,8 +108,7 @@ async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Outpu
                 break status.code();
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
-                kill_group(child.id());
-                let _ = child.wait();
+                stop_group(&mut child);
                 break None;
             }
             thread::sleep(Duration::from_millis(50));
@@ -143,11 +142,19 @@ fn spawn(app: AppHandle, procs: State<Procs>, id: u32, script: String, cwd: Stri
             let app = app.clone();
             thread::spawn(move || {
                 let mut buf = [0u8; 4096];
+                let mut pending = Vec::new();
                 while let Ok(n) = stream.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
-                    let _ = app.emit("proc-data", ProcData { id, data: String::from_utf8_lossy(&buf[..n]).into_owned() });
+                    pending.extend_from_slice(&buf[..n]);
+                    let data = take_utf8(&mut pending);
+                    if !data.is_empty() {
+                        let _ = app.emit("proc-data", ProcData { id, data });
+                    }
+                }
+                if !pending.is_empty() {
+                    let _ = app.emit("proc-data", ProcData { id, data: String::from_utf8_lossy(&pending).into_owned() });
                 }
             })
         })
@@ -166,6 +173,55 @@ fn spawn(app: AppHandle, procs: State<Procs>, id: u32, script: String, cwd: Stri
 
 fn kill_group(pid: u32) {
     let _ = Command::new("/bin/kill").args(["-TERM", &format!("-{pid}")]).status();
+}
+
+// SIGTERM, and SIGKILL when the group is still there after a grace period, so a stuck probe cannot hang the caller.
+fn stop_group(child: &mut std::process::Child) {
+    kill_group(child.id());
+    let grace = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < grace {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).status();
+    let _ = child.wait();
+}
+
+// Text of `buf` up to the last complete UTF-8 character; an incomplete tail stays in `buf` for the next read.
+fn take_utf8(buf: &mut Vec<u8>) -> String {
+    let valid = match std::str::from_utf8(buf) {
+        Ok(_) => buf.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => buf.len(),
+    };
+    let rest = buf.split_off(valid);
+    let text = String::from_utf8_lossy(buf).into_owned();
+    *buf = rest;
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_utf8;
+
+    #[test]
+    fn keeps_a_split_character_for_the_next_read() {
+        let bytes = "běží".as_bytes();
+        let mut buf = bytes[..2].to_vec();
+        assert_eq!(take_utf8(&mut buf), "b");
+        buf.extend_from_slice(&bytes[2..]);
+        assert_eq!(take_utf8(&mut buf), "ěží");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn replaces_invalid_bytes_instead_of_holding_them() {
+        let mut buf = vec![b'a', 0xff, b'b'];
+        assert_eq!(take_utf8(&mut buf), "a\u{fffd}b");
+        assert!(buf.is_empty());
+    }
 }
 
 #[tauri::command]

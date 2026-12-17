@@ -20,7 +20,7 @@ const ICONS = {
 const ico = k => `<svg class="ico" viewBox="0 0 24 24">${ICONS[k]}</svg>`
 const rootKey = 'devpanel.root.' + stack.id
 
-const S = { view: 'overview', filter: '', root: '', env: {}, versions: [], vstate: {}, docker: null, cont: {}, traefik: null, inst: [], updated: null, busy: {}, procs: {}, err: '' }
+const S = { ok: false, instRoot: '', view: 'overview', filter: '', root: '', env: {}, versions: [], vstate: {}, docker: null, cont: {}, traefik: null, inst: [], updated: null, busy: {}, procs: {}, err: '' }
 const mk = (m, tag, extra) => 'make ' + m + (tag ? ` ${stack.param}=${tag}` : '') + (extra || '')
 
 /* console */
@@ -33,7 +33,14 @@ function line(t, cls) {
   pre.appendChild(s)
   pre.scrollTop = pre.scrollHeight
 }
+// Every command goes through here or inTerminal: no stack, no command; one command per version at a time.
+function guard(key) {
+  if (!S.ok) { line('✗ Složka dev-stacku není platná — příkaz jsem nespustil.', 'e'); return false }
+  if (key && S.busy[key]) { line(`✗ Pro ${key} už běží jiný příkaz — počkej, až doběhne.`, 'e'); return false }
+  return true
+}
 function run(cmd, key) {
+  if (!guard(key)) return
   if (key) S.busy[key] = true
   $('#con').dataset.min = 'false'
   line('$ ' + cmd, 'p')
@@ -53,6 +60,7 @@ function drawRuns() {
     `<span class="run">${esc(cmd.length > 48 ? cmd.slice(0, 46) + '…' : cmd)}<button type="button" data-kill="${id}" aria-label="Zastavit">■</button></span>`).join('')
 }
 function inTerminal(cmd) {
+  if (!guard()) return
   line('$ ' + cmd, 'p')
   line('↗ interaktivní — otevírám v Terminálu', 'w')
   api.terminal(S.root, cmd).catch(err => line('✗ ' + err, 'e'))
@@ -64,6 +72,10 @@ async function loadStatic() {
   S.env = Object.fromEntries(envTxt.split('\n').map(l => l.match(/^([A-Z0-9_]+)=(.*)$/)).filter(Boolean)
     .map(m => [m[1], m[2].replace(/^["']|["']$/g, '')]))
   S.versions = await stack.versions(api, S.root)
+  // bin/instance keeps instances in the main checkout even when the stack is opened from a worktree.
+  const g = await api.exec('git rev-parse --path-format=absolute --git-common-dir', S.root, 5).catch(() => ({ code: 1 }))
+  const common = g.code === 0 ? g.out.trim().split('\n').pop() : ''
+  S.instRoot = common.endsWith('/.git') ? common.slice(0, -5) : S.root
 }
 const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
@@ -77,24 +89,28 @@ function refresh() {
   return inFlight
 }
 async function probe() {
-  const r = await api.exec(STATUS, S.root, 15).catch(err => ({ out: String(err), code: -1 }))
-  if (r.code === null && !r.out.includes('__PORT__')) { S.docker = null; S.err = 'Docker neodpověděl do 15 s.' }
-  else if (r.out.includes('__NO_CLI__')) { S.docker = null; S.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).' }
-  else if (r.out.includes('__DOCKER_DOWN__')) S.docker = false
-  else if (!r.out.includes('__PORT__')) { S.docker = null; S.err = r.out.trim().split('\n').pop() || 'neznámá chyba' }
+  if (!S.ok) return
+  const root = S.root, versions = S.versions, instRoot = S.instRoot
+  const r = await api.exec(STATUS, root, 15).catch(err => ({ out: String(err), code: -1 }))
+  const n = { docker: null, err: '', cont: {}, traefik: null, vstate: {} }
+  if (r.code === null && !r.out.includes('__PORT__')) n.err = 'Docker neodpověděl do 15 s.'
+  else if (r.out.includes('__NO_CLI__')) n.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).'
+  else if (r.out.includes('__DOCKER_DOWN__')) n.docker = false
+  else if (!r.out.includes('__PORT__')) n.err = r.out.trim().split('\n').pop() || 'neznámá chyba'
   else {
-    S.docker = true
-    S.err = ''
+    n.docker = true
     const [ps, rest] = r.out.split('__PORT__')
     const [port, net] = (rest || '').split('__NET__')
-    S.cont = Object.fromEntries(ps.trim().split('\n').filter(Boolean).map(l => l.split('\t')))
-    S.traefik = S.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
+    n.cont = Object.fromEntries(ps.trim().split('\n').filter(Boolean).map(l => l.split('\t')))
+    n.traefik = n.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
   }
-  if (S.docker !== true) { S.cont = {}; S.traefik = null }
-  for (const v of S.versions) S.vstate[v.tag] = await stack.versionState(api, S.root, v.tag)
-  const inst = await api.listDir(S.root + '/instances').catch(() => [])
+  for (const v of versions) n.vstate[v.tag] = await stack.versionState(api, root, v.tag)
+  const inst = await api.listDir(instRoot + '/instances').catch(() => [])
   // Names end up in make command lines; the stack itself only creates [a-z0-9] tags.
-  S.inst = inst.filter(e => e.is_dir && /^[a-z0-9]+$/.test(e.name)).map(e => e.name)
+  n.inst = inst.filter(e => e.is_dir && /^[a-z0-9]+$/.test(e.name)).map(e => e.name)
+  // The stack folder changed while this probe ran: its answer describes another checkout.
+  if (root !== S.root || !S.ok) return
+  Object.assign(S, n)
   S.updated = new Date()
   render(false)
   if (inApp) updateTray(stack, S, { start: t => run(mk('up', t), t), stop: t => run(mk('down', t), t), open: url => api.openUrl(url) })
@@ -239,7 +255,7 @@ function settings() {
   ov.onkeydown = e => { if (e.key === 'Escape') close() }
 }
 function palette() {
-  if (document.querySelector('.ov')) return
+  if (!S.ok || document.querySelector('.ov')) return
   const items = []
   S.versions.forEach(v => {
     const on = S.cont[v.tag] === 'running'
@@ -280,7 +296,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   const d = b.dataset
-  if (d.v) { S.view = d.v; render() }
+  if (d.v) { if (S.ok) { S.view = d.v; render() } }
   else if (d.start) run(mk('up', d.start), d.start)
   else if (d.stop) run(mk('down', d.stop), d.stop)
   else if (d.api) { const [t, to] = d.api.split(':'); if ((S.vstate[t] || {}).api !== to) run(mk('api-' + to, t), t) }
@@ -304,6 +320,7 @@ document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.ke
 let timer = null
 async function boot() {
   clearInterval(timer)
+  Object.assign(S, { ok: false, env: {}, versions: [], vstate: {}, docker: null, err: '', cont: {}, traefik: null, inst: [], instRoot: '', updated: null })
   S.root = await api.resolve(store.get(rootKey) || stack.defaultRoot).catch(() => '')
   // Rebuild only the first time: the console and stop buttons of running commands must survive a settings change.
   if (!$('#view')) shell()
@@ -313,6 +330,8 @@ async function boot() {
     put($('#view'), `<div class="alert"><b>Složka dev-stacku nenalezena.</b><span>Nastav cestu ke kořeni ${esc(stack.name)} dev-stacku.</span><button class="btn pri" type="button" id="settings2">Nastavení</button></div>`)
     return
   }
+  S.ok = true
+  S.instRoot = S.root
   S.view = 'overview'
   render()
   line(`# ${stack.name} · ${S.root}${inApp ? '' : ' (ukázková data — příkazy běží jen v aplikaci)'}`, 'c')
