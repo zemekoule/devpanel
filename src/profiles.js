@@ -442,35 +442,26 @@ async function sameOnDisk(target) {
   return true
 }
 
-// Saves every changed file (base and overrides), each only if nobody changed it on disk since it was loaded.
-// Returns whether everything is on disk now.
+// Saves every changed file (base and overrides). The files depend on each other (zones in base, countries in an override),
+// so nothing is written unless every loaded file is still what the editor shows. Returns whether everything is on disk now.
 async function save() {
   if (P.invalid.size) return false
   await loadVersions()
-  // The check runs against what is on disk: an override changed outside the panel is read again first.
-  for (const [t, f] of Object.entries(P.files)) {
-    if (f.dirty) continue
-    const disk = await readOrNull(f.path).catch(() => f.original)
-    if (disk !== f.original) await load(t)
-  }
-  const blocked = () => {
-    const p = allProblems()[0]
-    if (p) ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e')
-    return !!p
-  }
-  if (blocked()) return false
-  let ok = true
-  for (const f of Object.values(P.files).filter(x => x.dirty)) {
+  for (const f of Object.values(P.files)) {
     let disk
-    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — neuložil jsem ho.`, 'e'); ok = false; continue }
+    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — nic jsem neuložil.`, 'e'); return false }
     if (disk !== f.original) {
-      ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — změny jsem neuložil. „Načíst znovu" je zahodí a načte aktuální soubor.`, 'e')
-      ok = false
-      continue
+      ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — nic jsem neuložil. „Načíst znovu" zahodí změny a načte aktuální soubory.`, 'e')
+      return false
     }
-    // Checked again with nothing awaited before the write: an edit made during the reads could have broken it.
-    if (P.invalid.size || blocked()) return false
-    const text = f.doc.toString(YAML_OPTS), rev = f.rev
+  }
+  // Checked and serialised with nothing awaited in between, so an edit made during the reads cannot slip past the check.
+  if (P.invalid.size) return false
+  const p = allProblems()[0]
+  if (p) { ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e'); return false }
+  const out = Object.values(P.files).filter(f => f.dirty).map(f => ({ f, text: f.doc.toString(YAML_OPTS), rev: f.rev }))
+  let ok = true
+  for (const { f, text, rev } of out) {
     try {
       await ctx.api.writeText(f.path, text)
       f.original = text
