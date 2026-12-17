@@ -149,3 +149,4 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
 #pstate{font-size:13px}#pstate.dirty{color:var(--warn)}#pstate.clean{color:var(--mut)}
 @media(max-width:860px){.pgrid{grid-template-columns:minmax(0,1fr)}.psecs{flex-direction:row;flex-wrap:wrap;position:static}}
 .pfoot .fl{margin-right:0}
+.carrier{display:flex;align-items:center;gap:8px}.carrier input{flex:0 0 130px}.cname{font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

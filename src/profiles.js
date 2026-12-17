@@ -114,6 +114,7 @@ export function profilesView() {
   }).join('')}</nav>
    <div class="pbody"><h3>${esc(sec.title)}</h3><p class="help">${esc(sec.help)}</p><p class="effect">${esc(sec.effect)}</p>
    ${sec.fields.map((f, fi) => fieldView(f, `${P.sec}.${fi}`)).join('')}</div></div>`
+  h += `<datalist id="carrier-list">${(carrierList() ?? []).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</datalist>`
   h += `<details class="pyaml"><summary>Zobrazit YAML (${esc(fileLabel(P.tab))})</summary><pre class="yaml" id="pyaml"></pre></details>`
   h += `<div class="pfoot">
    <div class="grp"><span id="pstate"></span><button class="btn" type="button" data-pdiscard>Zahodit změny</button><button class="btn pri" type="button" data-psave>Uložit</button></div>
@@ -139,13 +140,15 @@ function fieldView(f, id) {
     body = `<div class="scroll"><table class="tb"><thead><tr>${f.cols.map(c => `<th${c.w ? ` style="width:${c.w}px"` : ''}>${esc(c.label)}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>` +
       (value ?? []).map((r, i) => `<tr>${f.cols.map(c => `<td>${cell(c, r?.[c.k], `${id}:${i}:${c.k}`, dis, zones)}</td>`).join('')}<td>${ro ? '' : `<button class="rowdel" type="button" aria-label="Odebrat řádek" data-pdel="${id}:${i}">×</button>`}</td></tr>`).join('') +
       `</tbody></table></div>${ro ? '' : `<button class="add" type="button" data-prow="${id}">+ Přidat řádek</button>`}` +
-      (f.carriers ? `<p class="help">${esc(carrierNote())}${P.carriersFailed === carrierKey() && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Zkusit načíst znovu</button>' : ''}</p>` : '')
+      (f.carriers ? `<p class="help" id="cnote">${carrierNoteHtml()}</p>` : '')
   }
   return `<div class="pfield">${head}${body}</div>`
 }
+const carrierNoteHtml = () => esc(carrierNote()) + (P.carriersFailed === carrierKey() && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Zkusit načíst znovu</button>' : '')
+const carrierName = id => carrierList()?.find(x => x.id === String(id ?? ''))?.name ?? ''
 function carrierNote() {
   if (P.carriersBusy) return 'Načítám seznam dopravců Zásilkovny z běžící verze…'
-  if (carrierList()) return `Dopravce vybíráš ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}).`
+  if (carrierList()) return `Klikni do pole a vyber dopravce ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}), nebo napiš jeho číslo.`
   if (P.carriersFailed === carrierKey()) return 'Seznam dopravců se nepodařilo načíst (podrobnosti v konzoli), dopravce zadej číslem (packeta_id).'
   return 'Seznam dopravců se načítá z běžící verze — teď žádná neběží, takže dopravce zadej číslem (packeta_id).'
 }
@@ -155,14 +158,8 @@ function cell(c, v, key, dis, zones) {
     const opts = zones.includes(v) || v === undefined ? zones : [v, ...zones]
     return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${opts.map(z => `<option ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
-  const carriers = c.type === 'carrier' ? carrierList() : null
-  if (carriers) {
-    const cur = String(v ?? '')
-    const opts = carriers.some(x => x.id === cur) || cur === '' ? carriers : [{ id: cur, name: '(není v seznamu)' }, ...carriers]
-    // An empty value shows as an explicit choice, never as the first carrier the document does not hold.
-    const empty = cur === '' ? '<option value="" selected>— vyber dopravce —</option>' : ''
-    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${empty}${opts.map(x => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)} (${esc(x.id)})</option>`).join('')}</select>`
-  }
+  // A free input with suggestions: any carrier number can be typed, the list only helps, and the name shows beside it.
+  if (c.type === 'carrier') return `<div class="carrier"><input data-c="${key}" value="${esc(v ?? '')}" list="carrier-list" placeholder="vyber nebo napiš číslo" ${dis} aria-label="${esc(c.label)}"><span class="cname">${esc(carrierName(v))}</span></div>`
   const attrs = c.type === 'number' ? 'inputmode="decimal"' : c.type === 'iso' ? 'maxlength="2"' : ''
   return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
 }
@@ -320,6 +317,7 @@ export function onProfilesInput(el) {
       else setValue(doc, [...f.path, Number(i), k], v)
     }
   } else return false
+  if (el.closest('.carrier')) el.nextElementSibling.textContent = carrierName(el.value.trim())
   touch()
   refreshLight()
   return true
@@ -394,14 +392,22 @@ function ensureCarriers() {
     if (list) { P.carriers = list; P.carriersKey = key; P.carriersFailed = ''; P.carriersFrom = tag } else { P.carriers = null; P.carriersKey = ''; P.carriersFailed = key }
   }).finally(() => {
     P.carriersBusy = false
-    // Rebuild only the carrier section, and only when nothing typed would be lost.
-    if (ctx.S.view === 'profiles' && !P.invalid.size && cfg().sections[P.sec].fields.some(f => f.carriers)) { refreshLight(); ctx.render() }
+    updateCarrierUI()
   })
 }
 function carrierSource() {
   const { S, stack } = ctx
   return S.versions.find(v => v.tag === stack.primary(S.env) && S.cont[v.tag] === 'running')?.tag ?? S.versions.find(v => S.cont[v.tag] === 'running')?.tag
 }
+// Puts a finished lookup into the page without rebuilding the form, so nothing being typed is lost.
+function updateCarrierUI() {
+  const dl = document.getElementById('carrier-list')
+  if (dl) dl.innerHTML = (carrierList() ?? []).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')
+  const note = document.getElementById('cnote')
+  if (note) note.innerHTML = carrierNoteHtml()
+  for (const el of document.querySelectorAll('.carrier input')) el.nextElementSibling.textContent = carrierName(el.value.trim())
+}
+
 // The carrier list, or null when any country could not be listed (a partial list would hide its carriers).
 async function loadCarriers(tag, countries, root) {
   let ok = true
