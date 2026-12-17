@@ -34,7 +34,7 @@ async function load(tab) {
 // Loads what the current tab needs; call before rendering the view.
 export async function prepareProfiles() {
   if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = null; P.carriersKey = ''; P.carriersFailed = ''; P.carriersFrom = ''; P.tab = 'base'; P.sec = 0; P.loadedRoot = ctx.S.root; P.invalid.clear() }
-  if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) P.tab = 'base'
+  if (!tabList().includes(P.tab)) P.tab = 'base'
   if (!P.files.base) await load('base')
   await loadVersions()
 }
@@ -73,6 +73,7 @@ function problems(tab) {
         if (c.type !== 'carrier') return
         const id = String(v ?? '').trim()
         if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
+        else if (!/^(\d+|zpoint)$/.test(id)) out.push({ ...at, msg: `${id} není číslo dopravce` })
         else if (seen.has(id)) out.push({ ...at, msg: `dopravce ${id} už v seznamu je` })
         seen.add(id)
       })
@@ -81,9 +82,12 @@ function problems(tab) {
   return out
 }
 // A version removed from the stack still counts while it has unsaved edits: they would be written.
-const activeTabs = () => Object.keys(P.files).filter(t => t === 'base' || ctx.S.versions.some(v => v.tag === t) || P.files[t].dirty)
-const allProblems = () => activeTabs().flatMap(problems)
-const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
+// A version removed from the stack keeps its tab while it has unsaved edits: they would be written, so they must stay fixable.
+const tabList = () => ['base', ...ctx.S.versions.map(v => v.tag), ...Object.keys(P.files).filter(t => t !== 'base' && P.files[t].dirty && !ctx.S.versions.some(v => v.tag === t))]
+const activeTabs = () => tabList().filter(t => P.files[t])
+// A file that cannot be read or parsed cannot be checked either: a change in base could break it unseen.
+const allProblems = () => activeTabs().flatMap(t => (P.files[t].error ? [{ tab: t, msg: P.files[t].error }] : problems(t)))
+const problemLine = p => (p.sec === undefined ? `${scopeLabel(p.tab)}: ${p.msg}` : `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`)
 function scalar(doc, v) {
   const n = doc.createNode(v)
   // Matches the hand-written files: plain only for simple identifiers, everything else double-quoted.
@@ -133,10 +137,9 @@ const esc = s => ctx.esc(s)
 const scopeLabel = t => (t === 'base' ? 'Všechny verze' : `Jen ${t}`)
 const fileLabel = t => (t === 'base' ? cfg().base : cfg().override(t))
 export function profilesView() {
-  const { S } = ctx
   // Leaving the view drops what was typed but invalid (it never reached the document); say so instead of hiding it.
   if (P.invalid.size) { P.invalid.clear(); ctx.line('⚠ Neplatné hodnoty z formuláře profilů jsem zahodil, pole ukazují poslední platnou hodnotu.', 'w') }
-  const tabs = ['base', ...S.versions.map(v => v.tag)]
+  const tabs = tabList()
   let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" role="group" aria-label="Které nastavení upravuješ">${tabs.map(t => `<button type="button" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')}</div>
    <p class="help">${P.tab === 'base' ? `Nastavení pro všechny verze (<code>${esc(cfg().dir)}/${esc(cfg().base)}</code>). Jednotlivé verze ho můžou přepsat.`
      : `Odchylky jen pro ${esc(P.tab)} (<code>${esc(cfg().dir)}/${esc(fileLabel(P.tab))}</code>). Co tu nepřepíšeš, bere se z nastavení pro všechny verze.`}</p></div>`
