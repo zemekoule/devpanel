@@ -281,19 +281,24 @@ fn applescript_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+// Off the main thread: the first run waits for the user's Automation permission answer.
 #[tauri::command]
-fn open_terminal(cwd: String, command: String) -> Result<(), String> {
-    let line = format!("cd '{}' && {command}", expand(&cwd).replace('\'', "'\\''"));
-    let status = Command::new("/usr/bin/osascript")
-        .args(["-e", "tell application \"Terminal\" to activate"])
-        .args(["-e", &format!("tell application \"Terminal\" to do script {}", applescript_string(&line))])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Terminál nešel otevřít (osascript skončil chybou)".into())
-    }
+async fn open_terminal(cwd: String, command: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let line = format!("cd '{}' && {command}", expand(&cwd).replace('\'', "'\\''"));
+        let status = Command::new("/usr/bin/osascript")
+            .args(["-e", "tell application \"Terminal\" to activate"])
+            .args(["-e", &format!("tell application \"Terminal\" to do script {}", applescript_string(&line))])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Terminál nešel otevřít (osascript skončil chybou)".to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);

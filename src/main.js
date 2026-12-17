@@ -113,9 +113,11 @@ async function loadStatic() {
   // bin/instance keeps instances in the main checkout even when the stack is opened from a worktree.
   const g = await api.exec('git rev-parse --path-format=absolute --git-common-dir', root, 5).catch(() => ({ code: 1 }))
   const common = g.code === 0 ? g.out.trim().split('\n').pop() : ''
+  // Not a git checkout at all: instances live right here. Git failing otherwise (timeout…) leaves it unknown ('').
+  const instRoot = common.endsWith('/.git') ? common.slice(0, -5) : /not a git repository/.test(g.out || '') ? root : ''
   // The stack folder changed meanwhile: this read belongs to another checkout.
   if (root !== S.root) return
-  Object.assign(S, { env, versions, instRoot: common.endsWith('/.git') ? common.slice(0, -5) : root })
+  Object.assign(S, { env, versions, instRoot })
 }
 const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
@@ -138,7 +140,7 @@ async function probe() {
   const root = S.root, versions = S.versions, instRoot = S.instRoot
   const r = await api.exec(STATUS, root, 15).catch(err => ({ out: String(err), code: -1 }))
   const n = { docker: null, err: '', cont: {}, traefik: null, vstate: {} }
-  if (r.code === null && !r.out.includes('__PORT__')) n.err = 'Docker neodpověděl do 15 s.'
+  if (r.code === null) n.err = 'Docker neodpověděl do 15 s.'
   else if (r.out.includes('__NO_CLI__')) n.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).'
   else if (r.out.includes('__DOCKER_DOWN__')) n.docker = false
   else if (r.out.includes('__PS_FAILED__')) n.err = 'docker ps skončil chybou: ' + (r.out.split('__PS_FAILED__')[0].trim().split('\n').pop() || '?')
@@ -151,7 +153,7 @@ async function probe() {
     n.traefik = n.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
   }
   for (const v of versions) n.vstate[v.tag] = await stack.versionState(api, root, v.tag)
-  const inst = await api.listDir(instRoot + '/instances').catch(() => [])
+  const inst = await api.listDir((instRoot || root) + '/instances').catch(() => [])
   // Names end up in make command lines; the stack itself only creates [a-z0-9] tags.
   n.inst = inst.filter(e => e.is_dir && /^[a-z0-9]+$/.test(e.name)).map(e => e.name)
   // The stack folder changed while this probe ran: its answer describes another checkout.
@@ -303,8 +305,9 @@ function runCmd(id) {
   if (a) extra += ' ARGS=' + q(a)
   const cmd = mk(c.m, tag, extra)
   // make down-all looks for instances in its own checkout; from a worktree it would not see the agents' and stop their DB.
-  if (c.m === 'down-all' && S.instRoot && S.instRoot !== S.root) {
-    line(`✗ ${c.t}: složka stacku je worktree a instance agentů jsou v ${S.instRoot} — spusť to tam (Nastavení).`, 'e')
+  if (c.m === 'down-all' && S.instRoot !== S.root) {
+    line(S.instRoot ? `✗ ${c.t}: složka stacku je worktree a instance agentů jsou v ${S.instRoot} — spusť to tam (Nastavení).`
+      : `✗ ${c.t}: nepodařilo se ověřit, kde jsou instance agentů (git neodpověděl) — příkaz jsem nespustil.`, 'e')
     return
   }
   const go = () => c.term ? inTerminal(cmd, c.v ? tag : null) : run(cmd, c.all ? ALL : c.v ? tag : null)
@@ -406,8 +409,9 @@ async function boot() {
     put($('#view'), `<div class="alert"><b>Složka dev-stacku nenalezena.</b><span>Nastav cestu ke kořeni ${esc(stack.name)} dev-stacku.</span><button class="btn pri" type="button" id="settings2">Nastavení</button></div>`)
     return
   }
+  // Locks of commands still running from before a reload must be back before anything can start.
+  await adopt()
   S.ok = true
-  S.instRoot = S.root
   S.view = 'overview'
   render()
   line(`# ${stack.name} · ${S.root}${inApp ? '' : ' (ukázková data — příkazy běží jen v aplikaci)'}`, 'c')
@@ -419,4 +423,4 @@ async function boot() {
 }
 
 if (inApp) listen('open-settings', settings)
-boot().then(adopt)
+boot()
