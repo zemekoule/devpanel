@@ -69,9 +69,9 @@ function problems(tab) {
       const seen = new Set()
       rows.forEach((r, i) => {
         const v = r?.[c.k], at = { tab, sec: s, id: `${s}.${fi}`, i, k: c.k }
-        if (c.type === 'zone' && !zones.includes(v)) out.push({ ...at, msg: v ? `zóna „${v}“ není mezi zónami` : 'země nemá zónu' })
+        if (c.type === 'zone' && !zones.map(String).includes(String(v ?? ''))) out.push({ ...at, msg: v ? `zóna „${v}“ není mezi zónami` : 'země nemá zónu' })
         if (c.type !== 'carrier') return
-        const id = String(v ?? '').trim()
+        const id = typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''
         if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
         else if (!/^(\d+|zpoint)$/.test(id)) out.push({ ...at, msg: `${id} není číslo dopravce` })
         else if (seen.has(id)) out.push({ ...at, msg: `dopravce ${id} už v seznamu je` })
@@ -394,6 +394,8 @@ export function onProfilesEnter(el) {
   if (!el.dataset.padd || !v) return false
   if (P.invalid.size) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Načíst znovu").', 'e'); return false }
   const f = fieldById(el.dataset.padd), { doc } = field(f)
+  // A second chip of the same name would make a zone rename ambiguous.
+  if ((field(f).value ?? []).map(String).includes(v)) { ctx.line(`✗ „${v}“ už v seznamu je.`, 'e'); return false }
   const seq = doc.getIn(f.path)
   if (seq?.add) seq.add(scalar(doc, v))
   else doc.setIn(f.path, list(doc, [v]))
