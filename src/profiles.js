@@ -70,8 +70,13 @@ function list(doc, items) {
 }
 // The editor knows each field as a list of scalars, a list of maps or a scalar; anything else it cannot show safely.
 function shapeError(doc, path) {
+  if (doc.contents !== null && !isMap(doc.contents)) return `${path}: na nejvyšší úrovni musí být sekce (mapa), ne ${typeof doc.toJS()}.`
   for (const sec of cfg().sections) {
     for (const f of sec.fields) {
+      for (let i = 1; i < f.path.length; i++) {
+        const parent = doc.getIn(f.path.slice(0, i), true)
+        if (parent !== undefined && parent !== null && !isMap(parent)) return `${path}: ${f.path.slice(0, i).join('.')} musí být sekce (mapa).`
+      }
       const n = doc.getIn(f.path, true)
       if (n === undefined || n === null) continue
       const ok = f.type === 'text' ? isScalar(n)
@@ -94,6 +99,8 @@ function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 const esc = s => ctx.esc(s)
 export function profilesView() {
   const { S } = ctx
+  // Leaving the view drops what was typed but invalid (it never reached the document); say so instead of hiding it.
+  if (P.invalid.size) { P.invalid.clear(); ctx.line('⚠ Neplatné hodnoty z formuláře profilů jsem zahodil, pole ukazují poslední platnou hodnotu.', 'w') }
   // The form is rebuilt from the documents, which never hold invalid input, so no field is invalid afterwards.
   const tabs = ['base', ...S.versions.map(v => v.tag)]
   let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}${P.files[t]?.dirty ? ' ●' : ''}</button>`).join('')}</div>`
@@ -241,7 +248,9 @@ export async function onProfilesClick(b) {
   if (d.papply !== undefined) {
     const t = document.getElementById('ptarget').value
     const exact = cfg().sections.filter(s => s.mode === 'exact').map(s => s.title.toLowerCase()).join(', ')
-    ctx.confirmBox(`Aplikovat profil na ${t}?`, `Sekce s přesnou sadou (${esc(exact)}) v ${esc(t)} smažou nebo deaktivují vše, co v profilu není — třeba demo produkty a ostatní země. Doporučuji nejdřív „Zkusit nanečisto".`, '', () => ctx.run(cfg().apply(t), t))
+    ctx.confirmBox(`Aplikovat profil na ${t}?`, `Sekce s přesnou sadou (${esc(exact)}) v ${esc(t)} smažou nebo deaktivují vše, co v profilu není — třeba demo produkty a ostatní země. Doporučuji nejdřív „Zkusit nanečisto".`, '',
+      // Checked again on confirm: the files could change while the dialog was open.
+      async () => { if (await sameOnDisk(t)) ctx.run(cfg().apply(t), t) })
     return false
   }
   return false
@@ -271,6 +280,7 @@ export function onProfilesInput(el) {
 export function onProfilesEnter(el) {
   const v = el.value.trim()
   if (!el.dataset.padd || !v) return false
+  if (P.invalid.size) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Načíst znovu").', 'e'); return false }
   const f = fieldById(el.dataset.padd), { doc } = field(f)
   const seq = doc.getIn(f.path)
   if (seq?.add) seq.add(scalar(doc, v))
@@ -281,7 +291,10 @@ export function onProfilesEnter(el) {
 
 // make configure reads the files on disk: they must still be what the editor shows, or the run would apply something unseen.
 async function sameOnDisk(target) {
-  for (const f of [P.files.base, P.files[target]].filter(Boolean)) {
+  // The target's override counts even if its tab was never opened: configure merges it in.
+  if (!P.files[target]) await load(target)
+  for (const f of [P.files.base, P.files[target]]) {
+    if (f.error) { ctx.line(`✗ ${f.error}`, 'e'); return false }
     let disk
     try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err}`, 'e'); return false }
     if (disk !== f.original) {

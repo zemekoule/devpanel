@@ -79,16 +79,21 @@ fn read_text(path: String) -> Result<String, String> {
 fn write_text(path: String, content: String) -> Result<(), String> {
     let path = std::path::PathBuf::from(expand(&path));
     let name = path.file_name().ok_or("chybí název souboru")?.to_string_lossy().into_owned();
-    let tmp = path.with_file_name(format!(".{name}.devpanel-tmp"));
+    // Unique and created exclusively (never an existing file or a symlink), so nothing else gets truncated.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{name}.{}.{nanos}.devpanel-tmp", std::process::id()));
     // Private while being written; then the old file's permissions (a new file gets the usual 0644).
     let write = || -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         file.write_all(content.as_bytes())?;
         let perms = std::fs::metadata(&path).map(|m| m.permissions()).unwrap_or_else(|_| std::fs::Permissions::from_mode(0o644));
         std::fs::set_permissions(&tmp, perms)
     };
     if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
+        // AlreadyExists means the file is not ours: leave it alone.
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
         return Err(e.to_string());
     }
     std::fs::rename(&tmp, &path).map_err(|e| {

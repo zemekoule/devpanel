@@ -9,7 +9,7 @@ Panel je jen nadstavba. Spouští stávající `make` příkazy stacku a čte so
 - Zavřením okna se panel jen skryje, běžící příkazy i ikona v menu baru zůstanou. Ukončení je ⌘Q.
 - Když Docker Desktop neběží, panel to oznámí a sám ho nespouští.
 - Složka stacku je v Nastavení (⌘,), výchozí `~/dev/pes-projects-docker/ps-docker`.
-- Profily (`tools/profiles/base.yml` a `<tag>.yml`) se upravují ve formuláři. Uložení mění jen upravené hodnoty, komentáře a formát souboru zůstanou. Na záložce verze jsou zděděné hodnoty jen ke čtení, „Přepsat pro …“ je zkopíruje do overridu. Když se soubor mezitím změnil mimo panel, uložení odmítne. „Zkusit nanečisto“ a „Aplikovat“ spustí `make configure`.
+- Profily (`tools/profiles/base.yml` a `<tag>.yml`) se upravují ve formuláři. Uložení mění jen upravené hodnoty, komentáře, pořadí a styl řádků zůstanou (na stávajících profilech je výstup bez úprav shodný se vstupem; neobvykle ručně formátovaný YAML může serializer sjednotit). Na záložce verze jsou zděděné hodnoty jen ke čtení, „Přepsat pro …“ je zkopíruje do overridu. Když se soubor mezitím změnil mimo panel, uložení odmítne. „Zkusit nanečisto“ a „Aplikovat“ spustí `make configure`.
 
 Další stack se přidá jako další objekt v [`src/stacks.js`](src/stacks.js).
 
