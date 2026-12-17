@@ -70,6 +70,7 @@ function problems(tab) {
       rows.forEach((r, i) => {
         const v = r?.[c.k], at = { tab, sec: s, id: `${s}.${fi}`, i, k: c.k }
         if (c.type === 'zone' && !zones.map(String).includes(String(v ?? ''))) out.push({ ...at, msg: v ? `zóna „${v}“ není mezi zónami` : 'země nemá zónu' })
+        if (c.type === 'iso' && !COUNTRIES.some(x => x.id === v)) out.push({ ...at, msg: v ? `${v} není kód země` : 'chybí země' })
         if (c.type !== 'carrier') return
         const id = typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''
         if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
@@ -359,7 +360,7 @@ export async function onProfilesClick(b) {
     const f = fieldById(d.prow), { doc } = field(f)
     const seq = doc.getIn(f.path)
     // The carrier stays empty (and marked) until picked: a prefilled one would easily be a duplicate.
-    const first = { number: 0, zone: (toJS(field({ path: ZONES }).value) ?? [''])[0], carrier: '' }
+    const first = { number: 0, iso: '', zone: (toJS(field({ path: ZONES }).value) ?? [''])[0], carrier: '' }
     const blank = Object.fromEntries(f.cols.filter(c => !c.optional && c.type !== 'bool').map(c => [c.k, c.type in first ? first[c.type] : 'nový']))
     if (seq?.add) seq.add(row(doc, blank))
     else doc.setIn(f.path, list(doc, [blank]))
