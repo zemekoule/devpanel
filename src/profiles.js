@@ -5,7 +5,7 @@ import { parseDocument, Scalar, isScalar, isSeq, isMap } from 'yaml'
 const YAML_OPTS = { lineWidth: 0 }
 
 let ctx = null
-const P = { tab: 'base', sec: 0, files: {}, carriers: null, carriersKey: '', carriersFailed: '', carriersFrom: '', carriersBusy: false, loadedRoot: '', invalid: new Set(), target: '' }
+const P = { tab: 'base', sec: 0, files: {}, carriers: null, carriersEmpty: [], carriersKey: '', carriersFailed: '', carriersFrom: '', carriersBusy: false, loadedRoot: '', invalid: new Set(), target: '' }
 
 export function initProfiles(c) { ctx = c }
 
@@ -155,7 +155,6 @@ export function profilesView() {
   }).join('')}</nav>
    <div class="pbody"><h3>${esc(sec.title)}</h3><p class="help">${esc(sec.help)}</p><p class="effect">${esc(sec.effect)}</p>
    ${sec.fields.map((f, fi) => fieldView(f, `${P.sec}.${fi}`)).join('')}</div></div>`
-  h += `<datalist id="carrier-list">${(carrierList() ?? []).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</datalist>`
   h += `<details class="pyaml"><summary>Zobrazit YAML (${esc(fileLabel(P.tab))})</summary><pre class="yaml" id="pyaml"></pre></details>`
   h += `<div class="pfoot">
    <div class="grp"><span id="pstate"></span><button class="btn" type="button" data-pdiscard>Zahodit změny</button><button class="btn pri" type="button" data-psave>Uložit</button></div>
@@ -185,11 +184,12 @@ function fieldView(f, id) {
   }
   return `<div class="pfield">${head}${body}</div>`
 }
-const carrierNoteHtml = () => esc(carrierNote()) + (P.carriersFailed === carrierKey() && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Zkusit načíst znovu</button>' : '')
+const carrierNoteHtml = () => esc(carrierNote()) + ((P.carriersFailed === carrierKey() || (carrierList() && P.carriersEmpty.length)) && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Načíst znovu</button>' : '')
 const carrierName = id => carrierList()?.find(x => x.id === String(id ?? ''))?.name ?? ''
 function carrierNote() {
   if (P.carriersBusy) return 'Načítám seznam dopravců Zásilkovny z běžící verze…'
-  if (carrierList()) return `Klikni do pole a vyber dopravce ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}), nebo napiš jeho číslo.`
+  if (carrierList()) return `Dopravce vyber ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}), nebo zadej jeho číslo.` +
+    (P.carriersEmpty.length ? ` Pro ${P.carriersEmpty.join(', ').toUpperCase()} make carriers nevrátil žádného dopravce (podrobnosti v konzoli).` : '')
   if (P.carriersFailed === carrierKey()) return 'Seznam dopravců se nepodařilo načíst (podrobnosti v konzoli), dopravce zadej číslem (packeta_id).'
   return 'Seznam dopravců se načítá z běžící verze — teď žádná neběží, takže dopravce zadej číslem (packeta_id).'
 }
@@ -199,10 +199,50 @@ function cell(c, v, key, dis, zones) {
     const opts = zones.includes(v) || !v ? zones : [v, ...zones]
     return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${v ? '' : '<option value="" selected>— vyber —</option>'}${opts.map(z => `<option value="${esc(z)}" ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
-  // A free input with suggestions: any carrier number can be typed, the list only helps, and the name shows beside it.
-  if (c.type === 'carrier') return `<div class="carrier"><input data-c="${key}" value="${esc(v ?? '')}" list="carrier-list" placeholder="vyber nebo napiš číslo" ${dis} aria-label="${esc(c.label)}"><span class="cname">${esc(carrierName(v))}</span></div>`
-  const attrs = c.type === 'number' ? 'inputmode="decimal"' : c.type === 'iso' ? 'maxlength="2"' : ''
+  if (c.type === 'carrier' || c.type === 'iso') return `<button type="button" class="pick" data-c="${key}" data-ppick="${key}" data-val="${esc(v ?? '')}" ${dis} aria-label="${esc(c.label)}">${pickLabel(c.type, v)}</button>`
+  const attrs = c.type === 'number' ? 'inputmode="decimal"' : ''
   return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
+}
+// ISO 3166-1 alpha-2 codes with Czech names from the system, so the list needs no translations of its own.
+const REGIONS = new Intl.DisplayNames(['cs'], { type: 'region' })
+const COUNTRIES = `AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW`
+  .split(' ').map(id => ({ id, name: REGIONS.of(id) })).sort((a, b) => a.name.localeCompare(b.name, 'cs'))
+function pickLabel(type, v) {
+  if (v === undefined || v === null || v === '') return '<span class="meta">— vyber —</span>'
+  const name = type === 'iso' ? COUNTRIES.find(x => x.id === v)?.name : carrierName(v)
+  return `<b>${esc(v)}</b>${name ? ` <span class="meta">${esc(name)}</span>` : ''}`
+}
+// Search ignores case and diacritics: "madarsko" finds Maďarsko.
+const fold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+function pickBox(title, items, free, note, ok) {
+  const ov = document.createElement('div')
+  ov.className = 'ov'
+  ov.innerHTML = `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><input id="pkq" placeholder="${esc(title)} – hledej podle názvu nebo kódu" autocomplete="off"><ul id="pkl" role="listbox"></ul><footer>${note ? `${esc(note)}<br>` : ''}↑↓ vybrat · Enter potvrdit · Esc zavřít</footer></div>`
+  document.body.appendChild(ov)
+  const qi = ov.querySelector('#pkq'), ul = ov.querySelector('#pkl')
+  let sel = 0, cur = []
+  const draw = () => {
+    const q = qi.value.trim(), f = fold(q), own = free(q)
+    // An exact code goes first ("hu" is Maďarsko, not Bhútán), then names that start with the query.
+    const rank = x => (fold(x.id) === f ? 0 : fold(x.name).startsWith(f) ? 1 : 2)
+    cur = items.filter(x => fold(`${x.id} ${x.name}`).includes(f)).sort((a, b) => rank(a) - rank(b))
+    if (own !== null && !cur.some(x => x.id === own)) cur.unshift({ id: own, name: 'použít zadané číslo' })
+    sel = Math.min(sel, Math.max(cur.length - 1, 0))
+    ul.innerHTML = cur.map((x, n) => `<li role="option" data-i="${n}" aria-selected="${n === sel}">${esc(x.name)}<code>${esc(x.id)}</code></li>`).join('') || '<li>Nic nenalezeno</li>'
+    ul.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }
+  const close = () => ov.remove()
+  const pick = n => { const x = cur[n]; if (!x) return; close(); ok(x.id) }
+  qi.oninput = () => { sel = 0; draw() }
+  ov.onkeydown = e => {
+    if (e.key === 'Escape') close()
+    else if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, cur.length - 1); draw(); e.preventDefault() }
+    else if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault() }
+    else if (e.key === 'Enter') pick(sel)
+  }
+  ov.onclick = e => { const li = e.target.closest('li[data-i]'); if (li) pick(+li.dataset.i); else if (e.target === ov) close() }
+  draw()
+  qi.focus()
 }
 export function afterRender() {
   const pre = document.getElementById('pyaml')
@@ -278,6 +318,7 @@ export async function onProfilesClick(b) {
   }
   if (d.pcarriers !== undefined) {
     P.carriersFailed = ''
+    P.carriersKey = ''
     return true
   }
   if (d.pt) {
@@ -326,6 +367,18 @@ export async function onProfilesClick(b) {
     await reload()
     refreshLight()
     return true
+  }
+  if (d.ppick) {
+    const [id, i, k] = d.ppick.split(':'), f = fieldById(id), c = f.cols.find(x => x.k === k)
+    const carrier = c.type === 'carrier'
+    pickBox(carrier ? 'Vyber dopravce Zásilkovny' : 'Vyber zemi', carrier ? carrierList() ?? [] : COUNTRIES,
+      carrier ? q => (/^\d+$/.test(q) ? q : null) : () => null, carrier ? carrierNote() : '', value => {
+        setValue(field(f).doc, [...f.path, Number(i), k], convert(c, value))
+        touch()
+        refreshLight()
+        ctx.render()
+      })
+    return false
   }
   if (d.pren) {
     const [id, i] = d.pren.split(':'), f = fieldById(id), from = String(field(f).value?.[i] ?? '')
@@ -384,7 +437,6 @@ export function onProfilesInput(el) {
       else setValue(doc, [...f.path, Number(i), k], v)
     }
   } else return false
-  if (el.closest('.carrier')) el.nextElementSibling.textContent = carrierName(el.value.trim())
   touch()
   refreshLight()
   return true
@@ -509,10 +561,10 @@ function ensureCarriers() {
   const tag = carrierSource(), key = carrierKey(), root = ctx.S.root
   if (!tag || P.carriersBusy || P.carriersKey === key || P.carriersFailed === key) return
   P.carriersBusy = true
-  loadCarriers(tag, countriesOf(), root).then(list => {
+  loadCarriers(tag, countriesOf(), root).then(got => {
     // Answers for a folder that is no longer open are dropped.
     if (root !== ctx.S.root) return
-    if (list) { P.carriers = list; P.carriersKey = key; P.carriersFailed = ''; P.carriersFrom = tag } else { P.carriers = null; P.carriersKey = ''; P.carriersFailed = key }
+    if (got) { P.carriers = got.list; P.carriersEmpty = got.empty; P.carriersKey = key; P.carriersFailed = ''; P.carriersFrom = tag } else { P.carriers = null; P.carriersKey = ''; P.carriersFailed = key }
   }).finally(() => {
     P.carriersBusy = false
     updateCarrierUI()
@@ -526,24 +578,25 @@ function carrierSource() {
 }
 // Puts a finished lookup into the page without rebuilding the form, so nothing being typed is lost.
 function updateCarrierUI() {
-  const dl = document.getElementById('carrier-list')
-  if (dl) dl.innerHTML = (carrierList() ?? []).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')
   const note = document.getElementById('cnote')
   if (note) note.innerHTML = carrierNoteHtml()
-  for (const el of document.querySelectorAll('.carrier input')) el.nextElementSibling.textContent = carrierName(el.value.trim())
+  for (const b of document.querySelectorAll('.pick[data-ppick$=":packeta_id"]')) b.innerHTML = pickLabel('carrier', b.dataset.val)
 }
 
 // The carrier list, or null when any country could not be listed (a partial list would hide its carriers).
+// A country that came back without carriers does not fail the list, but the editor offers to load it again.
 async function loadCarriers(tag, countries, root) {
   let ok = true
-  const found = new Map([['zpoint', 'Zásilkovna výdejní místa (všechny země)']])
+  const found = new Map([['zpoint', 'Zásilkovna výdejní místa (všechny země)']]), empty = []
   for (const cc of countries) {
     ctx.line(`$ ${cfg().carriers(tag, cc)}`, 'p')
     const r = await ctx.api.exec(cfg().carriers(tag, cc), root, 90).catch(err => ({ out: String(err), code: -1 }))
     if (r.code !== 0) { ctx.line(`✗ ${r.out.trim().split('\n').pop() || 'make carriers selhal'}`, 'e'); ok = false; continue }
-    for (const m of r.out.matchAll(/^\s*- \[([^\]]+)\] (.*)$/gm)) found.set(m[1], m[2])
+    const rows = [...r.out.matchAll(/^\s*- \[([^\]]+)\] (.*)$/gm)]
+    if (!rows.length) { ctx.line(`⚠ make carriers pro ${cc.toUpperCase()} nevrátil žádného dopravce:\n${r.out.trim()}`, 'w'); empty.push(cc) }
+    for (const m of rows) found.set(m[1], m[2])
   }
-  return ok ? [...found].map(([id, name]) => ({ id, name })) : null
+  return ok ? { list: [...found].map(([id, name]) => ({ id, name })), empty } : null
 }
 
 export const profilesDirty = dirty

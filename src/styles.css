@@ -149,7 +149,9 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
 #pstate{font-size:13px}#pstate.dirty{color:var(--warn)}#pstate.clean{color:var(--mut)}
 @media(max-width:860px){.pgrid{grid-template-columns:minmax(0,1fr)}.psecs{flex-direction:row;flex-wrap:wrap;position:static}}
 .pfoot .fl{margin-right:0}
-.carrier{display:flex;align-items:center;gap:8px}.carrier input{flex:0 0 130px}.cname{font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb .pick{width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:6px;padding:5px 6px;font-size:14px;min-height:32px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb .pick:hover:not(:disabled){border-color:var(--line);background:var(--bg)}.tb .pick:disabled{opacity:.6;cursor:default}
+.tb .pick.bad{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--bg))}
 .chip button.cl{width:auto;height:auto;border-radius:4px;color:inherit;padding:0 2px}
 .chip button.cl:hover{background:none;text-decoration:underline}
 .tb select.bad{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--bg))}
