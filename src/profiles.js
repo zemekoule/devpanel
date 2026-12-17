@@ -5,7 +5,7 @@ import { parseDocument, Scalar, isScalar, isSeq, isMap } from 'yaml'
 const YAML_OPTS = { lineWidth: 0 }
 
 let ctx = null
-const P = { tab: 'base', sec: 0, files: {}, carriers: null, carriersFrom: '', carriersBusy: false, loadedRoot: '', invalid: new Set(), target: '' }
+const P = { tab: 'base', sec: 0, files: {}, carriers: null, carriersKey: '', carriersFailed: '', carriersFrom: '', carriersBusy: false, loadedRoot: '', invalid: new Set(), target: '' }
 
 export function initProfiles(c) { ctx = c }
 
@@ -32,7 +32,7 @@ async function load(tab) {
 
 // Loads what the current tab needs; call before rendering the view.
 export async function prepareProfiles() {
-  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = null; P.carriersFrom = ''; P.tab = 'base'; P.sec = 0; P.loadedRoot = ctx.S.root; P.invalid.clear() }
+  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = null; P.carriersKey = ''; P.carriersFailed = ''; P.carriersFrom = ''; P.tab = 'base'; P.sec = 0; P.loadedRoot = ctx.S.root; P.invalid.clear() }
   if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) P.tab = 'base'
   if (!P.files.base) await load('base')
   if (P.tab !== 'base' && !P.files[P.tab]) await load(P.tab)
@@ -139,13 +139,14 @@ function fieldView(f, id) {
     body = `<div class="scroll"><table class="tb"><thead><tr>${f.cols.map(c => `<th${c.w ? ` style="width:${c.w}px"` : ''}>${esc(c.label)}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>` +
       (value ?? []).map((r, i) => `<tr>${f.cols.map(c => `<td>${cell(c, r?.[c.k], `${id}:${i}:${c.k}`, dis, zones)}</td>`).join('')}<td>${ro ? '' : `<button class="rowdel" type="button" aria-label="Odebrat řádek" data-pdel="${id}:${i}">×</button>`}</td></tr>`).join('') +
       `</tbody></table></div>${ro ? '' : `<button class="add" type="button" data-prow="${id}">+ Přidat řádek</button>`}` +
-      (f.carriers ? `<p class="help">${esc(carrierNote())}</p>` : '')
+      (f.carriers ? `<p class="help">${esc(carrierNote())}${P.carriersFailed && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Zkusit načíst znovu</button>' : ''}</p>` : '')
   }
   return `<div class="pfield">${head}${body}</div>`
 }
 function carrierNote() {
   if (P.carriersBusy) return 'Načítám seznam dopravců Zásilkovny z běžící verze…'
   if (P.carriers) return `Dopravce vybíráš ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}).`
+  if (P.carriersFailed) return 'Seznam dopravců se nepodařilo načíst (podrobnosti v konzoli), dopravce zadej číslem (packeta_id).'
   return 'Seznam dopravců se načítá z běžící verze — teď žádná neběží, takže dopravce zadej číslem (packeta_id).'
 }
 function cell(c, v, key, dis, zones) {
@@ -157,7 +158,9 @@ function cell(c, v, key, dis, zones) {
   if (c.type === 'carrier' && P.carriers) {
     const cur = String(v ?? '')
     const opts = P.carriers.some(x => x.id === cur) || cur === '' ? P.carriers : [{ id: cur, name: '(není v seznamu)' }, ...P.carriers]
-    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${opts.map(x => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)} (${esc(x.id)})</option>`).join('')}</select>`
+    // An empty value shows as an explicit choice, never as the first carrier the document does not hold.
+    const empty = cur === '' ? '<option value="" selected>— vyber dopravce —</option>' : ''
+    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${empty}${opts.map(x => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)} (${esc(x.id)})</option>`).join('')}</select>`
   }
   const attrs = c.type === 'number' ? 'inputmode="decimal"' : c.type === 'iso' ? 'maxlength="2"' : ''
   return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
@@ -175,7 +178,8 @@ export function syncProfileControls() {
   st.className = bad || d ? 'dirty' : 'clean'
   st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Vše uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
-  document.querySelector('[data-pdiscard]').disabled = !d && !bad
+  // Without edits the same button reloads the files, e.g. after they changed outside the panel.
+  document.querySelector('[data-pdiscard]').textContent = d || bad ? 'Zahodit změny' : 'Načíst znovu'
   for (const tb of document.querySelectorAll('[data-pt]')) {
     const t = tb.dataset.pt
     tb.textContent = scopeLabel(t) + (P.files[t]?.dirty ? ' ●' : '')
@@ -221,6 +225,11 @@ export async function onProfilesClick(b) {
     P.sec = Number(d.psec)
     return true
   }
+  if (d.pcarriers !== undefined) {
+    P.carriersFailed = ''
+    P.carriersKey = ''
+    return true
+  }
   if (d.pt) {
     if (d.pt === P.tab) return false
     P.tab = d.pt
@@ -261,7 +270,7 @@ export async function onProfilesClick(b) {
     return true
   }
   if (d.preload !== undefined || d.pdiscard !== undefined) {
-    const reload = async () => { P.files = {}; P.invalid.clear(); await prepareProfiles() }
+    const reload = async () => { P.files = {}; P.invalid.clear(); P.carriersFailed = ''; await prepareProfiles() }
     if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Profily se znovu načtou ze souborů a všechny neuložené úpravy zmizí.', '', () => reload().then(() => { refreshLight(); ctx.render() })), false
     await reload()
     refreshLight()
@@ -369,34 +378,39 @@ async function save() {
   return ok
 }
 
-// Fills the carrier pickers once per folder, from a running version; without one the field stays a plain number.
+// Fills the carrier pickers from a running version for the countries the profile has; a new country set loads again.
+// Without a running version, or when loading failed, the field stays a plain number.
+const countriesOf = () => [...new Set((field({ path: ['locations', 'countries'] }).value ?? []).map(c => String(c?.iso ?? '').toLowerCase()).filter(c => /^[a-z]{2}$/.test(c)))].sort()
 function ensureCarriers() {
-  if (P.carriers || P.carriersBusy || !carrierSource()) return
+  const tag = carrierSource()
+  const key = `${tag}:${countriesOf().join(',')}`
+  if (!tag || P.carriersBusy || P.carriersKey === key || P.carriersFailed === key) return
   P.carriersBusy = true
-  loadCarriers().finally(() => {
+  loadCarriers(tag, countriesOf()).then(list => {
+    if (list) { P.carriers = list; P.carriersKey = key; P.carriersFailed = ''; P.carriersFrom = tag } else { P.carriers = null; P.carriersFailed = key }
+  }).finally(() => {
     P.carriersBusy = false
-    // Rebuild only when nothing typed would be lost; otherwise the list shows on the next rebuild.
-    if (ctx.S.view === 'profiles' && !P.invalid.size) { refreshLight(); ctx.render() }
+    // Rebuild only the carrier section, and only when nothing typed would be lost.
+    if (ctx.S.view === 'profiles' && !P.invalid.size && cfg().sections[P.sec].fields.some(f => f.carriers)) { refreshLight(); ctx.render() }
   })
 }
 function carrierSource() {
   const { S, stack } = ctx
   return S.versions.find(v => v.tag === stack.primary(S.env) && S.cont[v.tag] === 'running')?.tag ?? S.versions.find(v => S.cont[v.tag] === 'running')?.tag
 }
-async function loadCarriers() {
+// The carrier list, or null when no country could be listed.
+async function loadCarriers(tag, countries) {
   const { S } = ctx
-  const tag = carrierSource()
-  if (!tag) return
-  const countries = [...new Set((field({ path: ['locations', 'countries'] }).value ?? []).map(c => String(c?.iso ?? '').toLowerCase()).filter(c => /^[a-z]{2}$/.test(c)))]
+  let any = false
   const found = new Map([['zpoint', 'Zásilkovna výdejní místa (všechny země)']])
   for (const cc of countries) {
     ctx.line(`$ ${cfg().carriers(tag, cc)}`, 'p')
     const r = await ctx.api.exec(cfg().carriers(tag, cc), S.root, 90).catch(err => ({ out: String(err), code: -1 }))
     if (r.code !== 0) { ctx.line(`✗ ${r.out.trim().split('\n').pop() || 'make carriers selhal'}`, 'e'); continue }
+    any = true
     for (const m of r.out.matchAll(/^\s*- \[([^\]]+)\] (.*)$/gm)) found.set(m[1], m[2])
   }
-  P.carriers = [...found].map(([id, name]) => ({ id, name }))
-  P.carriersFrom = tag
+  return any ? [...found].map(([id, name]) => ({ id, name })) : null
 }
 
 export const profilesDirty = dirty

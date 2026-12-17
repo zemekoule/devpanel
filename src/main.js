@@ -400,7 +400,7 @@ document.addEventListener('click', e => {
     if (d.v === 'profiles') prepareProfiles().then(() => { S.view = 'profiles'; render() }).catch(err => line('✗ profily: ' + err, 'e'))
     else { S.view = d.v; render() }
   }
-  else if (Object.keys(d).some(k => /^p(t|sec|ovr|reset|del|row|reload|discard|save|dry|apply)$/.test(k))) {
+  else if (Object.keys(d).some(k => /^p(t|sec|ovr|reset|del|row|carriers|reload|discard|save|dry|apply)$/.test(k))) {
     onProfilesClick(b).then(again => { if (again) render() }).catch(err => line('✗ profily: ' + err, 'e'))
   }
   else if (d.start) run(mk('up', d.start), d.start)
