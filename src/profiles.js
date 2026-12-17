@@ -79,7 +79,8 @@ function problems(tab) {
   }))
   return out
 }
-const allProblems = () => Object.keys(P.files).flatMap(problems)
+// Only versions the stack still has: a removed one has no tab where its problem could be fixed.
+const allProblems = () => ['base', ...ctx.S.versions.map(v => v.tag)].filter(t => P.files[t]).flatMap(problems)
 const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
 function scalar(doc, v) {
   const n = doc.createNode(v)
@@ -407,7 +408,11 @@ function rename(f, i, from, to) {
   if (f.path.join() === ZONES.join()) {
     for (const sec of cfg().sections) for (const tf of sec.fields) for (const c of tf.cols ?? []) {
       if (c.type !== 'zone') continue
-      for (const [ri, r] of (toJS(doc.getIn(tf.path)) ?? []).entries()) if (r?.[c.k] === from) setValue(doc, [...tf.path, ri, c.k], to)
+      const rows = field(tf).value ?? []
+      if (!rows.some(r => r?.[c.k] === from)) continue
+      // Countries inherited from base become this version's own, as with „Upravit jen pro…“; base stays untouched.
+      if (!doc.hasIn(tf.path)) doc.setIn(tf.path, list(doc, rows))
+      for (const [ri, r] of rows.entries()) if (r?.[c.k] === from) setValue(doc, [...tf.path, ri, c.k], to)
     }
   }
   touch()
