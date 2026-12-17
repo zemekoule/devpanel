@@ -80,6 +80,10 @@ fn write_text(path: String, content: String) -> Result<(), String> {
     let name = path.file_name().ok_or("chybí název souboru")?.to_string_lossy().into_owned();
     let tmp = path.with_file_name(format!(".{name}.devpanel-tmp"));
     std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    // The new file takes over the old one's permissions; the profile holds a password and may be kept private.
+    if let Ok(meta) = std::fs::metadata(&path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()

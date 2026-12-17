@@ -10,7 +10,7 @@ const MODES = {
 }
 
 let ctx = null
-const P = { tab: 'base', files: {}, carriers: [], loadedRoot: '', invalid: new Set() }
+const P = { tab: 'base', files: {}, carriers: [], loadedRoot: '', invalid: new Set(), target: '' }
 
 export function initProfiles(c) { ctx = c }
 
@@ -25,7 +25,7 @@ async function readOrNull(path) {
 }
 async function load(tab) {
   const path = fileOf(tab)
-  const f = { path, original: null, doc: null, dirty: false, error: '' }
+  const f = { path, original: null, doc: null, dirty: false, rev: 0, error: '' }
   try {
     f.original = await readOrNull(path)
     f.doc = parseDocument(f.original ?? '')
@@ -67,12 +67,14 @@ function list(doc, items) {
   for (const it of items ?? []) seq.add(it && typeof it === 'object' ? row(doc, it) : scalar(doc, it))
   return seq
 }
-function touch() { P.files[P.tab].dirty = true }
+function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 
 /* render */
 const esc = s => ctx.esc(s)
 export function profilesView() {
   const { S } = ctx
+  // The form is rebuilt from the documents, which never hold invalid input, so no field is invalid afterwards.
+  P.invalid.clear()
   const tabs = ['base', ...S.versions.map(v => v.tag)]
   let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}${P.files[t]?.dirty ? ' ●' : ''}</button>`).join('')}</div>`
   const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
@@ -137,9 +139,11 @@ export function syncProfileControls() {
   document.querySelector('[data-psave]').disabled = !d || bad
   const sel = document.getElementById('ptarget')
   const running = ctx.S.versions.filter(v => ctx.S.cont[v.tag] === 'running').map(v => v.tag)
-  const want = running.includes(sel.value) ? sel.value : running.includes(P.tab) ? P.tab : ctx.stack.primary(ctx.S.env)
+  // The chosen target lives in the editor state: a rebuilt form must not silently switch a destructive apply to another version.
+  const want = running.includes(P.target) ? P.target : running.includes(P.tab) ? P.tab : ctx.stack.primary(ctx.S.env)
   if ([...sel.options].map(o => o.value).join() !== running.join()) sel.innerHTML = running.map(t => `<option>${esc(t)}</option>`).join('')
-  if (running.includes(want)) sel.value = want
+  if (running.includes(want)) { sel.value = want; P.target = want }
+  sel.onchange = () => { P.target = sel.value }
   for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = d || bad || !running.length
 }
 function refreshLight() {
@@ -171,7 +175,9 @@ export async function onProfilesClick(b) {
   }
   if (d.povr) {
     const f = fieldById(d.povr)
-    P.files[P.tab].doc.setIn(f.path, list2(P.files[P.tab].doc, toJS(P.files.base.doc.getIn(f.path))))
+    const v = toJS(P.files.base.doc.getIn(f.path))
+    const doc = P.files[P.tab].doc
+    doc.setIn(f.path, f.type === 'text' ? scalar(doc, v ?? '') : list(doc, Array.isArray(v) ? v : []))
     touch()
     return true
   }
@@ -217,7 +223,6 @@ export async function onProfilesClick(b) {
   }
   return false
 }
-const list2 = (doc, v) => (Array.isArray(v) ? list(doc, v) : scalar(doc, v ?? ''))
 
 export function onProfilesInput(el) {
   if (el.dataset.f) {
@@ -261,11 +266,12 @@ async function save() {
       ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — změny jsem neuložil. „Načíst znovu" je zahodí a načte aktuální soubor.`, 'e')
       continue
     }
-    const text = f.doc.toString(YAML_OPTS)
+    const text = f.doc.toString(YAML_OPTS), rev = f.rev
     try {
       await ctx.api.writeText(f.path, text)
       f.original = text
-      f.dirty = false
+      // An edit made while the write ran is not on disk yet and stays unsaved.
+      f.dirty = f.rev !== rev
       ctx.line(`✓ uloženo: ${f.path}`, 'g')
     } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e') }
   }
