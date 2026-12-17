@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -134,8 +134,11 @@ async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Outpu
     .map_err(|e| e.to_string())?
 }
 
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
 #[tauri::command]
-fn spawn(app: AppHandle, procs: State<Procs>, id: u32, script: String, cwd: String) -> Result<(), String> {
+fn spawn(app: AppHandle, procs: State<Procs>, script: String, cwd: String) -> Result<u32, String> {
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     // Own process group, so stopping a command also stops what make started under it.
     let mut child = shell(&script, &cwd)
         .stdout(Stdio::piped())
@@ -181,7 +184,7 @@ fn spawn(app: AppHandle, procs: State<Procs>, id: u32, script: String, cwd: Stri
         app.state::<Procs>().0.lock().unwrap().remove(&id);
         let _ = app.emit("proc-exit", ProcExit { id, code });
     });
-    Ok(())
+    Ok(id)
 }
 
 fn kill_group(pid: u32) {

@@ -4,16 +4,18 @@ import { mock } from './mock.js'
 
 export const inApp = isTauri()
 
+// Rust assigns process ids (unique across page reloads). Events can come before spawn() returns the id, so they wait in `early`.
 const handlers = {}
-let seq = 0
+const early = {}
+const deliver = (id, ev) => {
+  const h = handlers[id]
+  if (!h) { (early[id] ??= []).push(ev); return }
+  if (ev.exit) { delete handlers[id]; h.onExit(ev.code) } else h.onData(ev.data)
+}
 
 if (inApp) {
-  listen('proc-data', e => handlers[e.payload.id]?.onData(e.payload.data))
-  listen('proc-exit', e => {
-    const h = handlers[e.payload.id]
-    delete handlers[e.payload.id]
-    h?.onExit(e.payload.code)
-  })
+  listen('proc-data', e => deliver(e.payload.id, { data: e.payload.data }))
+  listen('proc-exit', e => deliver(e.payload.id, { exit: true, code: e.payload.code }))
 }
 
 // In the app the calls go to Rust, in the browser (UI development) to sample data.
@@ -23,14 +25,11 @@ export const api = inApp ? {
   exists: path => invoke('exists', { path }),
   resolve: path => invoke('resolve', { path }),
   exec: (script, cwd, timeout) => invoke('exec', { script, cwd, timeout }),
-  spawn(script, cwd, onData, onExit) {
-    const id = ++seq
+  async spawn(script, cwd, onData, onExit) {
+    const id = await invoke('spawn', { script, cwd })
     handlers[id] = { onData, onExit }
-    invoke('spawn', { id, script, cwd }).catch(err => {
-      delete handlers[id]
-      onData(`✗ ${err}\n`)
-      onExit(null)
-    })
+    for (const ev of early[id] ?? []) deliver(id, ev)
+    delete early[id]
     return id
   },
   kill: id => invoke('kill', { id }),

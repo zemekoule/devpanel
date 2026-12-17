@@ -20,7 +20,7 @@ const ICONS = {
 const ico = k => `<svg class="ico" viewBox="0 0 24 24">${ICONS[k]}</svg>`
 const rootKey = 'devpanel.root.' + stack.id
 
-const S = { ok: false, instRoot: '', view: 'overview', filter: '', root: '', env: {}, versions: [], vstate: {}, docker: null, cont: {}, traefik: null, inst: [], updated: null, busy: {}, procs: {}, err: '' }
+const S = { running: 0, ok: false, instRoot: '', view: 'overview', filter: '', root: '', env: {}, versions: [], vstate: {}, docker: null, cont: {}, traefik: null, inst: [], updated: null, busy: {}, procs: {}, err: '' }
 const mk = (m, tag, extra) => 'make ' + m + (tag ? ` ${stack.param}=${tag}` : '') + (extra || '')
 
 /* console */
@@ -44,7 +44,7 @@ function line(t, cls) {
 const ALL = '*'
 function guard(key) {
   if (!S.ok) { line('✗ Složka dev-stacku není platná — příkaz jsem nespustil.', 'e'); return false }
-  const clash = key === ALL ? Object.keys(S.busy).length > 0 : S.busy[ALL] || (key && S.busy[key])
+  const clash = key === ALL ? S.running > 0 : S.busy[ALL] || (key && S.busy[key])
   if (clash) {
     line(key === ALL ? '✗ Běží jiný příkaz — operace pro celý stack počká, až doběhne.'
       : S.busy[ALL] ? '✗ Běží operace pro celý stack — počkej, až doběhne.' : `✗ Pro ${key} už běží jiný příkaz — počkej, až doběhne.`, 'e')
@@ -54,26 +54,34 @@ function guard(key) {
 }
 function run(cmd, key) {
   if (!guard(key)) return
+  // Counted before the process exists, so a second click cannot slip in while spawn is on its way.
+  S.running++
   if (key) S.busy[key] = true
   $('#con').dataset.min = 'false'
   line('$ ' + cmd, 'p')
-  const id = api.spawn(cmd, S.root, chunk => write(ansi(chunk)), code => {
-    delete S.procs[id]
+  let pid = null, finished = false
+  const done = (id, code, err) => {
+    finished = true
+    if (id) delete S.procs[id]
+    S.running--
     if (key) delete S.busy[key]
-    line(code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, code === 0 ? 'g' : 'e')
+    line(err ? '✗ ' + err : code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, !err && code === 0 ? 'g' : 'e')
     drawRuns()
     refresh()
-  })
-  S.procs[id] = cmd
-  drawRuns()
+  }
+  // A very short command can finish (events delivered) before spawn resolves; then it never gets a stop button.
+  api.spawn(cmd, S.root, chunk => write(ansi(chunk)), code => done(pid, code))
+    .then(id => { pid = id; if (!finished) { S.procs[id] = cmd; drawRuns() } })
+    .catch(err => done(null, null, err))
   render(false)
 }
 function drawRuns() {
   $('#runs').innerHTML = Object.entries(S.procs).map(([id, cmd]) =>
     `<span class="run">${esc(cmd.length > 48 ? cmd.slice(0, 46) + '…' : cmd)}<button type="button" data-kill="${id}" aria-label="Zastavit">■</button></span>`).join('')
 }
-function inTerminal(cmd) {
-  if (!guard()) return
+// What runs in Terminal is out of the panel's sight, so it cannot hold a lock; it only must not start into a running operation.
+function inTerminal(cmd, key) {
+  if (!guard(key)) return
   line('$ ' + cmd, 'p')
   line('↗ interaktivní — otevírám v Terminálu', 'w')
   api.terminal(S.root, cmd).catch(err => line('✗ ' + err, 'e'))
@@ -130,7 +138,13 @@ async function probe() {
   Object.assign(S, n)
   S.updated = new Date()
   render(false)
-  if (inApp) updateTray(stack, S, { start: t => run(mk('up', t), t), stop: t => run(mk('down', t), t), open: url => api.openUrl(url) })
+  // Menu bar actions are bound to this checkout; after a folder change they refuse until the new menu replaces them.
+  const current = t => {
+    if (root === S.root && S.versions.some(v => v.tag === t)) return true
+    line('✗ Menu bar ukazuje starý stav — zkus to znovu za chvíli.', 'e')
+    return false
+  }
+  if (inApp) updateTray(stack, S, { start: t => current(t) && run(mk('up', t), t), stop: t => current(t) && run(mk('down', t), t), open: url => api.openUrl(url) })
     .catch(err => line('✗ menu bar: ' + err, 'e'))
 }
 
@@ -254,7 +268,7 @@ function runCmd(id) {
   const a = c.args !== undefined ? ($('#ca' + id)?.value || '').trim() : ''
   if (a) extra += ' ARGS=' + q(a)
   const cmd = mk(c.m, tag, extra)
-  const go = () => c.term ? inTerminal(cmd) : run(cmd, c.all ? ALL : c.v ? tag : null)
+  const go = () => c.term ? inTerminal(cmd, c.v ? tag : null) : run(cmd, c.all ? ALL : c.v ? tag : null)
   if (c.danger) confirmBox(c.t + (tag ? ' ' + tag : ''), esc(c.danger) + '. Příkaz: <code>' + esc(cmd) + '</code>', c.m === 'drop' ? tag : '', go)
   else go()
 }
@@ -324,7 +338,7 @@ document.addEventListener('click', e => {
   else if (d.stop) run(mk('down', d.stop), d.stop)
   else if (d.api) { const [t, to] = d.api.split(':'); if ((S.vstate[t] || {}).api !== to) run(mk('api-' + to, t), t) }
   else if (d.dev) run(mk((S.vstate[d.dev] || {}).dev === true ? 'dev-off' : 'dev-on', d.dev), d.dev)
-  else if (d.term) { const [m, t] = d.term.split(':'); inTerminal(mk(m, t)) }
+  else if (d.term) { const [m, t] = d.term.split(':'); inTerminal(mk(m, t), t) }
   else if (d.fix !== undefined) run(stack.traefikFix, ALL)
   else if (d.shared !== undefined) run('make shared', ALL)
   else if (d.idown) confirmBox('Shodit ' + d.idown + '?', 'Instance patří agentovi — pokud na ní ještě pracuje, přijde o ni. Smaže kontejner, schéma i soubory instance.', '', () => run('make instance-down NAME=' + d.idown, d.idown))
