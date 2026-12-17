@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event'
 import { api, inApp } from './api.js'
 import { STACKS } from './stacks.js'
 import { updateTray } from './tray.js'
+import { initProfiles, prepareProfiles, profilesView, afterRender, onProfilesClick, onProfilesInput, onProfilesEnter } from './profiles.js'
 
 const stack = STACKS[0]
 const $ = s => document.querySelector(s)
@@ -16,6 +17,7 @@ const ICONS = {
   grid: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
   term: '<path d="M4 5h16v14H4z"/><path d="m8 10 3 2-3 2M13 15h3"/>',
   box: '<path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/>',
+  sliders: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
 }
 const ico = k => `<svg class="ico" viewBox="0 0 24 24">${ICONS[k]}</svg>`
 const rootKey = 'devpanel.root.' + stack.id
@@ -199,20 +201,23 @@ function render(full = true) {
   if (!$('#view')) return
   const on = S.versions.filter(v => S.cont[v.tag] === 'running').length
   put($('#stacks'), STACKS.map(s => `<button type="button" aria-current="${s === stack}">${ico('box')}${esc(s.name)}<span class="cnt">${S.docker ? on + ' běží' : ''}</span></button>`).join(''))
-  put($('#nav'), [['overview', 'Přehled', 'grid'], ['commands', 'Příkazy', 'term']].map(n => `<button type="button" data-v="${n[0]}" aria-current="${S.view === n[0]}">${ico(n[2])}${n[1]}</button>`).join(''))
+  put($('#nav'), [['overview', 'Přehled', 'grid'], ['commands', 'Příkazy', 'term'], ['profiles', 'Profily', 'sliders']].map(n => `<button type="button" data-v="${n[0]}" aria-current="${S.view === n[0]}">${ico(n[2])}${n[1]}</button>`).join(''))
   put($('#svc'), stack.shared.map(x => {
     const st = S.cont[x.c]
     const bad = x.traefik && st === 'running' && S.traefik !== 'ok'
     const label = x.url && st === 'running' ? `<a href="${x.url}">${esc(x.n)}</a>` : esc(x.n)
     return `<div><i class="dot ${st === 'running' ? (bad ? 'bad' : 'on') : ''}"></i>${label}${x.note ? ' ' + esc(x.note) : ''}${bad ? ' <b style="color:var(--acc-ink)">rozbitý</b>' : ''}</div>`
   }).join(''))
-  $('#vt').textContent = stack.name + ' · ' + (S.view === 'commands' ? 'Příkazy' : 'Přehled')
+  $('#vt').textContent = stack.name + ' · ' + ({ commands: 'Příkazy', profiles: 'Profily' }[S.view] || 'Přehled')
   $('#upd').textContent = S.updated ? 'aktualizováno ' + S.updated.toLocaleTimeString('cs-CZ') : ''
   // A refresh must not wipe what the user picked or typed in the command rows.
   if (!full && S.view === 'commands') return syncTargets()
+  // Typed profile values live in the form until saved; a status refresh must not rebuild it.
+  if (!full && S.view === 'profiles') return
   if (S.view === 'missing') return
-  put($('#view'), S.view === 'commands' ? commands() : overview())
+  put($('#view'), S.view === 'commands' ? commands() : S.view === 'profiles' ? profilesView() : overview())
   if (S.view === 'commands') applyFilter()
+  if (S.view === 'profiles') afterRender()
 }
 function overview() {
   if (S.docker === false) return '<div class="alert"><b>Docker neodpovídá.</b><span>Pokud Docker Desktop neběží, spusť ho — panel ho sám nespouští. Stav se obnoví sám.</span></div>'
@@ -389,7 +394,14 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   const d = b.dataset
-  if (d.v) { if (S.ok) { S.view = d.v; render() } }
+  if (d.v) {
+    if (!S.ok) return
+    if (d.v === 'profiles') prepareProfiles().then(() => { S.view = 'profiles'; render() }).catch(err => line('✗ profily: ' + err, 'e'))
+    else { S.view = d.v; render() }
+  }
+  else if (Object.keys(d).some(k => /^p[A-Z]|^p(t|ovr|reset|del|row|carriers|reload|save|dry|apply)$/.test(k))) {
+    onProfilesClick(b).then(again => { if (again) render() }).catch(err => line('✗ profily: ' + err, 'e'))
+  }
   else if (d.start) run(mk('up', d.start), d.start)
   else if (d.stop) run(mk('down', d.stop), d.stop)
   else if (d.api) { const [t, to] = d.api.split(':'); if ((S.vstate[t] || {}).api !== to) run(mk('api-' + to, t), t) }
@@ -406,8 +418,18 @@ document.addEventListener('click', e => {
   else if (b.id === 'cclr') $('#cout').textContent = ''
   else if (b.id === 'cmin') { const c = $('#con'); const m = c.dataset.min !== 'true'; c.dataset.min = m; b.textContent = m ? 'Zobrazit' : 'Skrýt' }
 })
-document.addEventListener('input', e => { if (e.target.id === 'cf') { S.filter = e.target.value; applyFilter() } })
-document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette() } })
+document.addEventListener('input', e => {
+  if (e.target.id === 'cf') { S.filter = e.target.value; applyFilter() }
+  else if (S.view === 'profiles') onProfilesInput(e.target)
+})
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette() }
+  else if (e.key === 'Enter' && e.target.dataset?.padd && onProfilesEnter(e.target)) {
+    const key = e.target.dataset.padd
+    render()
+    document.querySelector(`[data-padd="${key}"]`)?.focus()
+  }
+})
 
 /* start */
 // Each boot gets a number; a boot overtaken by a newer one (settings saved meanwhile) stops before it installs a timer.
@@ -439,5 +461,6 @@ async function boot() {
   }, 5000)
 }
 
+initProfiles({ S, api, stack, esc, line, run, confirmBox, render })
 if (inApp) listen('open-settings', settings)
 boot()

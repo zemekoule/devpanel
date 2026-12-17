@@ -73,6 +73,19 @@ fn read_text(path: String) -> Result<String, String> {
     std::fs::read_to_string(expand(&path)).map_err(|e| e.to_string())
 }
 
+// Through a temporary file and rename, so a crash never leaves a half-written profile behind.
+#[tauri::command]
+fn write_text(path: String, content: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(expand(&path));
+    let name = path.file_name().ok_or("chybí název souboru")?.to_string_lossy().into_owned();
+    let tmp = path.with_file_name(format!(".{name}.devpanel-tmp"));
+    std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 #[tauri::command]
 fn list_dir(path: String) -> Result<Vec<Entry>, String> {
     let entries = std::fs::read_dir(expand(&path)).map_err(|e| e.to_string())?;
@@ -409,7 +422,7 @@ fn main() {
             Ok(())
         })
         .manage(Procs::default())
-        .invoke_handler(tauri::generate_handler![read_text, list_dir, exists, resolve, exec, spawn, kill, list_procs, open_url, open_terminal])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, list_dir, exists, resolve, exec, spawn, kill, list_procs, open_url, open_terminal])
         .build(tauri::generate_context!())
         .expect("error while building the app");
 

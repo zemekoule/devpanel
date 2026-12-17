@@ -46,7 +46,54 @@ export const STACKS = [{
 
   primary: env => env.DEFAULT_PS,
   url: t => `https://${t}.localhost`,
-  admin: (t, env) => `https://${t}.localhost/${env.PS_FOLDER_ADMIN || 'admin'}`,
+  // Same fallback as compose.base-ps.yml when .env leaves PS_FOLDER_ADMIN empty.
+  admin: (t, env) => `https://${t}.localhost/${env.PS_FOLDER_ADMIN || 'admin1234'}`,
+
+  // tools/profiles: base.yml + <tag>.yml override, applied by `make configure`. Lists in an override replace the
+  // base list as a whole, maps merge key by key (tools/configure.php deep_merge), hence fields end at a list or a scalar.
+  profiles: {
+    dir: 'tools/profiles',
+    base: 'base.yml',
+    override: tag => `${tag}.yml`,
+    apply: tag => `make configure PS=${tag}`,
+    dryRun: tag => `make configure PS=${tag} ARGS=--dry-run`,
+    carriers: (tag, country) => `make carriers PS=${tag} COUNTRY=${country}`,
+    sections: [
+      { title: 'Platby na dobírku', mode: 'exact', help: 'Platební moduly, které modul Packeta bere jako dobírku (COD).',
+        fields: [{ path: ['cod_payments'], type: 'chips', placeholder: '+ modul, Enter' }] },
+      { title: 'Zóny a země', mode: 'exact', help: 'Jen tyto zóny a země zůstanou aktivní, ostatní se deaktivují. Uprav podle toho, co zrovna testuješ.',
+        fields: [
+          { path: ['locations', 'zones'], label: 'Zóny', type: 'chips', placeholder: '+ zóna, Enter' },
+          { path: ['locations', 'countries'], label: 'Země', type: 'table', cols: [
+            { k: 'iso', label: 'Země (ISO)', type: 'iso', w: 110 },
+            { k: 'zone', label: 'Zóna', type: 'zone' }] },
+        ] },
+      { title: 'Dopravci', mode: 'additive', help: 'PS dopravci napojení na Zásilkovnu, párují se podle packeta_id. Typ, zóny a validace se odvodí z dopravce.',
+        fields: [{ path: ['carriers'], type: 'table', carriers: true, cols: [
+          { k: 'name', label: 'Název v obchodě', type: 'text' },
+          { k: 'packeta_id', label: 'Dopravce Zásilkovny (packeta_id)', type: 'id', list: 'carrier-list', w: 230 }] }] },
+      { title: 'Testovací produkty', mode: 'exact', help: 'Nahradí demo produkty z instalace. Produkt bez váhy = nech váhu prázdnou.',
+        fields: [{ path: ['products'], type: 'table', cols: [
+          { k: 'name', label: 'Název', type: 'text' },
+          { k: 'price', label: 'Cena', type: 'number', w: 90 },
+          { k: 'weight', label: 'Váha kg', type: 'number', optional: true, w: 90 },
+          { k: 'adult', label: '18+', type: 'bool', w: 50 }] }] },
+      { title: 'Zákazník pro FE testy', mode: 'upsert', help: 'Registrovaný zákazník pro login na frontendu, páruje se podle e-mailu. Adresy jsou přesná sada.',
+        fields: [
+          { path: ['customer', 'email'], label: 'E-mail', type: 'text' },
+          { path: ['customer', 'password'], label: 'Heslo', type: 'text' },
+          { path: ['customer', 'firstname'], label: 'Jméno', type: 'text' },
+          { path: ['customer', 'lastname'], label: 'Příjmení', type: 'text' },
+          { path: ['customer', 'addresses'], label: 'Adresy', type: 'table', cols: [
+            { k: 'alias', label: 'Název', type: 'text' },
+            { k: 'address1', label: 'Ulice', type: 'text' },
+            { k: 'city', label: 'Město', type: 'text' },
+            { k: 'postcode', label: 'PSČ', type: 'text', w: 90 },
+            { k: 'country', label: 'Země', type: 'iso', w: 70 },
+            { k: 'phone', label: 'Telefon', type: 'text' }] },
+        ] },
+    ],
+  },
 
   // v = takes a version (PS=), inst = also an agent instance, term = interactive, opens in Terminal,
   // all = works on the whole stack, so it never runs together with another operation.
