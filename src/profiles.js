@@ -35,8 +35,10 @@ export async function prepareProfiles() {
   if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = null; P.carriersKey = ''; P.carriersFailed = ''; P.carriersFrom = ''; P.tab = 'base'; P.sec = 0; P.loadedRoot = ctx.S.root; P.invalid.clear() }
   if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) P.tab = 'base'
   if (!P.files.base) await load('base')
-  if (P.tab !== 'base' && !P.files[P.tab]) await load(P.tab)
+  await loadVersions()
 }
+// Every version's override is checked: a zone renamed or removed in base can break one that is not open.
+async function loadVersions() { for (const v of ctx.S.versions) if (!P.files[v.tag]) await load(v.tag) }
 
 /* values */
 const ZONES = ['locations', 'zones']
@@ -66,7 +68,7 @@ function problems(tab) {
       const seen = new Set()
       rows.forEach((r, i) => {
         const v = r?.[c.k], at = { tab, sec: s, id: `${s}.${fi}`, i, k: c.k }
-        if (c.type === 'zone' && v !== undefined && !zones.includes(v)) out.push({ ...at, msg: `zóna „${v}“ není mezi zónami` })
+        if (c.type === 'zone' && !zones.includes(v)) out.push({ ...at, msg: v ? `zóna „${v}“ není mezi zónami` : 'země nemá zónu' })
         if (c.type !== 'carrier') return
         const id = String(v ?? '').trim()
         if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
@@ -77,8 +79,7 @@ function problems(tab) {
   }))
   return out
 }
-// Saving writes every changed file and the shown one must make sense too.
-const saveProblems = () => [...new Set(['base', P.tab, ...Object.keys(P.files).filter(t => P.files[t].dirty)])].flatMap(problems)
+const allProblems = () => Object.keys(P.files).flatMap(problems)
 const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
 function scalar(doc, v) {
   const n = doc.createNode(v)
@@ -189,8 +190,8 @@ function carrierNote() {
 function cell(c, v, key, dis, zones) {
   if (c.type === 'bool') return `<input type="checkbox" data-c="${key}" ${v ? 'checked' : ''} ${dis} aria-label="${esc(c.label)}">`
   if (c.type === 'zone') {
-    const opts = zones.includes(v) || v === undefined ? zones : [v, ...zones]
-    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${opts.map(z => `<option ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
+    const opts = zones.includes(v) || !v ? zones : [v, ...zones]
+    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${v ? '' : '<option value="" selected>— vyber —</option>'}${opts.map(z => `<option ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
   // A free input with suggestions: any carrier number can be typed, the list only helps, and the name shows beside it.
   if (c.type === 'carrier') return `<div class="carrier"><input data-c="${key}" value="${esc(v ?? '')}" list="carrier-list" placeholder="vyber nebo napiš číslo" ${dis} aria-label="${esc(c.label)}"><span class="cname">${esc(carrierName(v))}</span></div>`
@@ -208,7 +209,7 @@ export function syncProfileControls() {
   if (!st) return
   // Running versions change with status refreshes; the carrier suggestions follow without a rebuild.
   if (document.getElementById('cnote')) { ensureCarriers(); updateCarrierUI() }
-  const shown = problems(P.tab), blocking = saveProblems()
+  const shown = problems(P.tab), blocking = allProblems()
   for (const el of document.querySelectorAll('[data-c]')) {
     const [id, i, k] = el.dataset.c.split(':')
     const p = shown.find(x => x.id === id && x.i === Number(i) && x.k === k)
@@ -421,7 +422,7 @@ function renameBox(title, note, value, ok) {
   input.focus()
   input.select()
   ov.onclick = e => { if (e.target === ov || e.target.closest('[data-c]')) close(); else if (e.target.closest('[data-o]')) submit() }
-  ov.onkeydown = e => { if (e.key === 'Escape') close(); else if (e.key === 'Enter') submit() }
+  ov.onkeydown = e => { if (e.key === 'Escape') close(); else if (e.key === 'Enter' && e.target === input) submit() }
 }
 
 // make configure reads the files on disk: they must still be what the editor shows, or the run would apply something unseen.
@@ -444,7 +445,8 @@ async function sameOnDisk(target) {
 // Returns whether everything is on disk now.
 async function save() {
   if (P.invalid.size) return false
-  const p = saveProblems()[0]
+  await loadVersions()
+  const p = allProblems()[0]
   if (p) { ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e'); return false }
   let ok = true
   for (const f of Object.values(P.files).filter(x => x.dirty)) {
