@@ -468,6 +468,9 @@ async function save() {
   const out = Object.values(P.files).filter(f => f.dirty).map(f => ({ f, text: f.doc.toString(YAML_OPTS), rev: f.rev }))
   let ok = true
   for (const { f, text, rev } of out) {
+    // Checked once more right before the write: an editor could have saved the file while the others were read or written.
+    const disk = await readOrNull(f.path).catch(err => ({ err }))
+    if (disk !== f.original) { ctx.line(`✗ ${f.path} se právě změnil mimo panel (nebo nejde přečíst) — tenhle soubor jsem neuložil.`, 'e'); ok = false; continue }
     try {
       await ctx.api.writeText(f.path, text)
       f.original = text
