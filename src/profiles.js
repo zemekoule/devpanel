@@ -201,7 +201,7 @@ function cell(c, v, key, dis, zones) {
     const opts = zones.includes(v) || !v ? zones : [v, ...zones]
     return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${v ? '' : '<option value="" selected>— vyber —</option>'}${opts.map(z => `<option value="${esc(z)}" ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
-  if (c.type === 'carrier' || c.type === 'iso') return `<button type="button" class="pick" data-c="${key}" data-ppick="${key}" data-val="${esc(v ?? '')}" ${dis} aria-label="${esc(c.label)}">${pickLabel(c.type, v)}</button>`
+  if (c.type === 'carrier' || c.type === 'iso') return `<button type="button" class="pick" data-c="${key}" data-ppick="${key}" data-val="${esc(v ?? '')}" ${dis} aria-label="${esc(`${c.label}: ${v ?? 'nevybráno'}`)}">${pickLabel(c.type, v)}</button>`
   const attrs = c.type === 'number' ? 'inputmode="decimal"' : ''
   return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
 }
@@ -581,7 +581,7 @@ function ensureCarriers() {
     P.carriersBusy = false
     updateCarrierUI()
     // The profile or the running versions may have changed meanwhile: look up for what is shown now.
-    if (ctx.S.view === 'profiles' && cfg().sections[P.sec].fields.some(f => f.carriers)) ensureCarriers()
+    if (ctx.S.view === 'profiles' && usable() && cfg().sections[P.sec].fields.some(f => f.carriers)) ensureCarriers()
   })
 }
 function carrierSource() {
@@ -589,7 +589,10 @@ function carrierSource() {
   return S.versions.find(v => v.tag === stack.primary(S.env) && S.cont[v.tag] === 'running')?.tag ?? S.versions.find(v => S.cont[v.tag] === 'running')?.tag
 }
 // Puts a finished lookup into the page without rebuilding the form, so nothing being typed is lost.
+// A lookup can finish while the files are being reloaded or the open one is broken: nothing to update then.
+const usable = () => [P.files.base, P.files[P.tab]].every(f => f?.doc && !f.error)
 function updateCarrierUI() {
+  if (!usable()) return
   const note = document.getElementById('cnote')
   if (note) note.innerHTML = carrierNoteHtml()
   for (const b of document.querySelectorAll('.pick[data-ppick$=":packeta_id"]')) b.innerHTML = pickLabel('carrier', b.dataset.val)
