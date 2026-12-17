@@ -3,14 +3,9 @@ import { parseDocument, Scalar, isScalar, isSeq, isMap } from 'yaml'
 // Profile editor over the stack's YAML files. Edits go into the parsed document in place, so comments, order
 // and the flow style of rows survive a save; only the touched values change.
 const YAML_OPTS = { lineWidth: 0 }
-const MODES = {
-  exact: ['x', 'Přesná sada — co tu není, se smaže'],
-  additive: ['a', 'Aditivní — nic se nemaže'],
-  upsert: ['t', 'Podle e-mailu — adresy jsou přesná sada'],
-}
 
 let ctx = null
-const P = { tab: 'base', files: {}, carriers: [], loadedRoot: '', invalid: new Set(), target: '' }
+const P = { tab: 'base', sec: 0, files: {}, carriers: null, carriersFrom: '', carriersBusy: false, loadedRoot: '', invalid: new Set(), target: '' }
 
 export function initProfiles(c) { ctx = c }
 
@@ -37,7 +32,7 @@ async function load(tab) {
 
 // Loads what the current tab needs; call before rendering the view.
 export async function prepareProfiles() {
-  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = []; P.tab = 'base'; P.loadedRoot = ctx.S.root; P.invalid.clear() }
+  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = null; P.carriersFrom = ''; P.tab = 'base'; P.sec = 0; P.loadedRoot = ctx.S.root; P.invalid.clear() }
   if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) P.tab = 'base'
   if (!P.files.base) await load('base')
   if (P.tab !== 'base' && !P.files[P.tab]) await load(P.tab)
@@ -97,50 +92,61 @@ function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 
 /* render */
 const esc = s => ctx.esc(s)
+const scopeLabel = t => (t === 'base' ? 'Všechny verze' : `Jen ${t}`)
+const fileLabel = t => (t === 'base' ? cfg().base : cfg().override(t))
 export function profilesView() {
   const { S } = ctx
   // Leaving the view drops what was typed but invalid (it never reached the document); say so instead of hiding it.
   if (P.invalid.size) { P.invalid.clear(); ctx.line('⚠ Neplatné hodnoty z formuláře profilů jsem zahodil, pole ukazují poslední platnou hodnotu.', 'w') }
-  // The form is rebuilt from the documents, which never hold invalid input, so no field is invalid afterwards.
   const tabs = ['base', ...S.versions.map(v => v.tag)]
-  let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}${P.files[t]?.dirty ? ' ●' : ''}</button>`).join('')}</div>`
+  let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')}</div>
+   <p class="help">${P.tab === 'base' ? `Nastavení pro všechny verze (<code>${esc(cfg().dir)}/${esc(cfg().base)}</code>). Jednotlivé verze ho můžou přepsat.`
+     : `Odchylky jen pro ${esc(P.tab)} (<code>${esc(cfg().dir)}/${esc(fileLabel(P.tab))}</code>). Co tu nepřepíšeš, bere se z nastavení pro všechny verze.`}</p></div>`
   const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
   if (broken) return h + `<div class="alert"><b>Profil nejde upravit.</b><span>${esc(broken.error)}</span><button class="btn" type="button" data-preload>Načíst znovu</button></div>`
-  h += '<div class="pf"><div>'
-  for (const [si, sec] of cfg().sections.entries()) {
-    const m = MODES[sec.mode]
-    h += `<div class="ps"><div class="psh"><h4>${esc(sec.title)}</h4>${m ? `<span class="pill ${m[0]}">${m[1]}</span>` : ''}</div><p class="help">${esc(sec.help)}</p>`
-    for (const [fi, f] of sec.fields.entries()) h += fieldView(f, `${si}.${fi}`)
-    h += '</div>'
-  }
-  h += `<div class="save"><span id="pstate"></span>
-   <button class="btn" type="button" data-preload>Načíst znovu</button><button class="btn pri" type="button" data-psave>Uložit</button>
-   <select id="ptarget" class="btn" aria-label="Cílová verze"></select>
-   <button class="btn" type="button" data-pdry>Zkusit nanečisto</button><button class="btn red" type="button" data-papply>Aplikovat</button></div>`
-  h += `</div><div><pre class="yaml" id="pyaml"></pre></div></div>`
-  h += `<datalist id="carrier-list">${P.carriers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</datalist>`
+  const secs = cfg().sections
+  if (P.sec >= secs.length) P.sec = 0
+  const sec = secs[P.sec]
+  if (sec.fields.some(f => f.carriers)) ensureCarriers()
+  h += `<div class="pgrid"><nav class="psecs" aria-label="Sekce profilu">${secs.map((x, i) => {
+    const over = P.tab !== 'base' && x.fields.some(f => P.files[P.tab].doc.hasIn(f.path))
+    return `<button type="button" data-psec="${i}" aria-current="${i === P.sec}">${esc(x.title)}${over ? '<span class="meta">přepsáno</span>' : ''}</button>`
+  }).join('')}</nav>
+   <div class="pbody"><h3>${esc(sec.title)}</h3><p class="help">${esc(sec.help)}</p><p class="effect">${esc(sec.effect)}</p>
+   ${sec.fields.map((f, fi) => fieldView(f, `${P.sec}.${fi}`)).join('')}</div></div>`
+  h += `<details class="pyaml"><summary>Zobrazit YAML (${esc(fileLabel(P.tab))})</summary><pre class="yaml" id="pyaml"></pre></details>`
+  h += `<div class="pfoot">
+   <div class="grp"><span id="pstate"></span><button class="btn" type="button" data-pdiscard>Zahodit změny</button><button class="btn pri" type="button" data-psave>Uložit</button></div>
+   <div class="grp"><label class="fl" for="ptarget">Použít na obchod</label><select id="ptarget" class="btn"></select>
+    <button class="btn" type="button" data-pdry>Ukázat, co se změní</button><button class="btn red" type="button" data-papply>Použít</button></div>
+   <p class="help">„Použít“ promítne profil do obchodu vybrané verze (<code>make configure</code> běží v jejím kontejneru, proto jen běžící verze). „Ukázat, co se změní“ změny jen vypíše do konzole. Obě nejdřív uloží neuložené změny.</p></div>`
   return h
 }
 function fieldView(f, id) {
   const { own, value } = field(f)
   const ro = !own
-  const head = `<div class="fh">${f.label ? `<span class="fl">${esc(f.label)}</span>` : ''}${P.tab === 'base' ? '' : ro
-    ? `<span class="meta">zděděno z base</span><button class="btn" type="button" data-povr="${id}">Přepsat pro ${esc(P.tab)}</button>`
-    : `<span class="pill t">přepsáno</span><button class="btn ghost" type="button" data-preset="${id}">Vrátit na base</button>`}</div>`
+  const head = `<div class="fh">${f.label ? `<span class="fl">${esc(f.label)}</span>` : '<span class="fl"></span>'}${P.tab === 'base' ? '' : ro
+    ? `<span class="meta">ze společného nastavení</span><button class="btn" type="button" data-povr="${id}">Upravit jen pro ${esc(P.tab)}</button>`
+    : `<span class="meta">jen pro ${esc(P.tab)}</span><button class="btn ghost" type="button" data-preset="${id}">Vrátit na společné</button>`}</div>`
   const dis = ro ? 'disabled' : ''
   let body = ''
   if (f.type === 'text') body = `<input class="pin" data-f="${id}" value="${esc(value ?? '')}" ${dis} aria-label="${esc(f.label)}">`
   if (f.type === 'chips') {
-    body = `<div class="chips">${(value ?? []).map((c, i) => `<span class="chip">${esc(c)}${ro ? '' : `<button type="button" aria-label="Odebrat" data-pdel="${id}:${i}">×</button>`}</span>`).join('')}${ro ? '' : `<input data-padd="${id}" placeholder="${esc(f.placeholder || '+ přidat, Enter')}">`}</div>`
+    body = `<div class="chips">${(value ?? []).map((c, i) => `<span class="chip">${esc(c)}${ro ? '' : `<button type="button" aria-label="Odebrat ${esc(c)}" data-pdel="${id}:${i}">×</button>`}</span>`).join('')}${ro ? '' : `<input data-padd="${id}" placeholder="${esc(f.placeholder || '+ přidat, Enter')}">`}</div>`
   }
   if (f.type === 'table') {
     const zones = toJS(field({ path: ['locations', 'zones'] }).value) ?? []
     body = `<div class="scroll"><table class="tb"><thead><tr>${f.cols.map(c => `<th${c.w ? ` style="width:${c.w}px"` : ''}>${esc(c.label)}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>` +
-      (value ?? []).map((r, i) => `<tr>${f.cols.map(c => `<td>${cell(c, r?.[c.k], `${id}:${i}:${c.k}`, dis, zones)}</td>`).join('')}<td>${ro ? '' : `<button class="x" type="button" aria-label="Odebrat řádek" data-pdel="${id}:${i}">×</button>`}</td></tr>`).join('') +
+      (value ?? []).map((r, i) => `<tr>${f.cols.map(c => `<td>${cell(c, r?.[c.k], `${id}:${i}:${c.k}`, dis, zones)}</td>`).join('')}<td>${ro ? '' : `<button class="rowdel" type="button" aria-label="Odebrat řádek" data-pdel="${id}:${i}">×</button>`}</td></tr>`).join('') +
       `</tbody></table></div>${ro ? '' : `<button class="add" type="button" data-prow="${id}">+ Přidat řádek</button>`}` +
-      (f.carriers && !ro ? ` <button class="add" type="button" data-pcarriers>Načíst dopravce z modulu</button>${P.carriers.length ? ` <span class="meta">${P.carriers.length} dopravců v nabídce</span>` : ''}` : '')
+      (f.carriers ? `<p class="help">${esc(carrierNote())}</p>` : '')
   }
   return `<div class="pfield">${head}${body}</div>`
+}
+function carrierNote() {
+  if (P.carriersBusy) return 'Načítám seznam dopravců Zásilkovny z běžící verze…'
+  if (P.carriers) return `Dopravce vybíráš ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}).`
+  return 'Seznam dopravců se načítá z běžící verze — teď žádná neběží, takže dopravce zadej číslem (packeta_id).'
 }
 function cell(c, v, key, dis, zones) {
   if (c.type === 'bool') return `<input type="checkbox" data-c="${key}" ${v ? 'checked' : ''} ${dis} aria-label="${esc(c.label)}">`
@@ -148,8 +154,13 @@ function cell(c, v, key, dis, zones) {
     const opts = zones.includes(v) || v === undefined ? zones : [v, ...zones]
     return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${opts.map(z => `<option ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
+  if (c.type === 'carrier' && P.carriers) {
+    const cur = String(v ?? '')
+    const opts = P.carriers.some(x => x.id === cur) || cur === '' ? P.carriers : [{ id: cur, name: '(není v seznamu)' }, ...P.carriers]
+    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${opts.map(x => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.name)} (${esc(x.id)})</option>`).join('')}</select>`
+  }
   const attrs = c.type === 'number' ? 'inputmode="decimal"' : c.type === 'iso' ? 'maxlength="2"' : ''
-  return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.list ? `list="${c.list}"` : ''} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
+  return `<input data-c="${key}" value="${esc(v ?? '')}" ${attrs} ${c.optional ? 'placeholder="—"' : ''} ${dis} aria-label="${esc(c.label)}">`
 }
 export function afterRender() {
   const pre = document.getElementById('pyaml')
@@ -162,20 +173,26 @@ export function syncProfileControls() {
   if (!st) return
   const d = dirty(), bad = P.invalid.size > 0
   st.className = bad || d ? 'dirty' : 'clean'
-  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny — Nanečisto i Aplikovat je nejdřív uloží' : 'Uloženo'
+  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Vše uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
+  document.querySelector('[data-pdiscard]').disabled = !d && !bad
   for (const tb of document.querySelectorAll('[data-pt]')) {
     const t = tb.dataset.pt
-    tb.textContent = (t === 'base' ? 'Společný (base.yml)' : t + '.yml') + (P.files[t]?.dirty ? ' ●' : '')
+    tb.textContent = scopeLabel(t) + (P.files[t]?.dirty ? ' ●' : '')
   }
   const sel = document.getElementById('ptarget')
-  const running = ctx.S.versions.filter(v => ctx.S.cont[v.tag] === 'running').map(v => v.tag)
+  const all = ctx.S.versions.map(v => v.tag)
+  const running = all.filter(t => ctx.S.cont[t] === 'running')
   // The chosen target lives in the editor state: a rebuilt form must not silently switch a destructive apply to another version.
-  const want = running.includes(P.target) ? P.target : running.includes(P.tab) ? P.tab : ctx.stack.primary(ctx.S.env)
-  if ([...sel.options].map(o => o.value).join() !== running.join()) sel.innerHTML = running.map(t => `<option>${esc(t)}</option>`).join('')
-  if (running.includes(want)) { sel.value = want; P.target = want }
+  const want = running.includes(P.target) ? P.target : running.includes(P.tab) ? P.tab : running.includes(ctx.stack.primary(ctx.S.env)) ? ctx.stack.primary(ctx.S.env) : running[0]
+  const sig = all.map(t => t + (running.includes(t) ? '+' : '-')).join()
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = all.map(t => `<option value="${esc(t)}" ${running.includes(t) ? '' : 'disabled'}>${esc(t)}${running.includes(t) ? '' : ' (neběží)'}</option>`).join('')
+    sel.dataset.sig = sig
+  }
+  if (want) { sel.value = want; P.target = want }
   sel.onchange = () => { P.target = sel.value }
-  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = bad || !running.length
+  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = bad || !want
 }
 function refreshLight() {
   // The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
@@ -190,7 +207,7 @@ function convert(c, raw) {
   if (c.type === 'bool') return raw
   const t = String(raw).trim()
   if (c.type === 'number') return t === '' ? undefined : Number(t.replace(',', '.'))
-  if (c.type === 'id') return /^\d+$/.test(t) ? Number(t) : t
+  if (c.type === 'id' || c.type === 'carrier') return /^\d+$/.test(t) ? Number(t) : t
   if (c.type === 'iso') return t.toUpperCase()
   return t
 }
@@ -199,7 +216,11 @@ function convert(c, raw) {
 export async function onProfilesClick(b) {
   const d = b.dataset
   // Invalid input is not in the document; rebuilding the form now would silently bring back the old value.
-  if (P.invalid.size && d.preload === undefined) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Načíst znovu").', 'e'); return false }
+  if (P.invalid.size && d.preload === undefined && d.pdiscard === undefined) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo použij „Zahodit změny“).', 'e'); return false }
+  if (d.psec !== undefined) {
+    P.sec = Number(d.psec)
+    return true
+  }
   if (d.pt) {
     if (d.pt === P.tab) return false
     P.tab = d.pt
@@ -232,16 +253,16 @@ export async function onProfilesClick(b) {
   if (d.prow) {
     const f = fieldById(d.prow), { doc } = field(f)
     const seq = doc.getIn(f.path)
-    const blank = Object.fromEntries(f.cols.filter(c => !c.optional && c.type !== 'bool').map(c => [c.k, c.type === 'number' ? 0 : c.type === 'zone' ? (toJS(field({ path: ['locations', 'zones'] }).value) ?? [''])[0] : 'nový']))
+    const first = { number: 0, zone: (toJS(field({ path: ['locations', 'zones'] }).value) ?? [''])[0], carrier: P.carriers?.[0]?.id ?? '' }
+    const blank = Object.fromEntries(f.cols.filter(c => !c.optional && c.type !== 'bool').map(c => [c.k, c.type in first ? first[c.type] : 'nový']))
     if (seq?.add) seq.add(row(doc, blank))
     else doc.setIn(f.path, list(doc, [blank]))
     touch()
     return true
   }
-  if (d.pcarriers !== undefined) { await loadCarriers(); return true }
-  if (d.preload !== undefined) {
+  if (d.preload !== undefined || d.pdiscard !== undefined) {
     const reload = async () => { P.files = {}; P.invalid.clear(); await prepareProfiles() }
-    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Načte profily znovu z disku.', '', () => reload().then(() => { refreshLight(); ctx.render() })), false
+    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Profily se znovu načtou ze souborů a všechny neuložené úpravy zmizí.', '', () => reload().then(() => { refreshLight(); ctx.render() })), false
     await reload()
     refreshLight()
     return true
@@ -260,8 +281,7 @@ export async function onProfilesClick(b) {
     if (dirty() || P.invalid.size) { ctx.line('✗ Během ukládání přibyly změny — configure jsem nespustil, ulož a spusť znovu.', 'e'); return false }
     if (ctx.S.cont[t] !== 'running') { ctx.line(`✗ ${t} mezitím přestala běžet — configure jsem nespustil.`, 'e'); return false }
     if (d.pdry !== undefined) { ctx.run(cfg().dryRun(t), t); return false }
-    const exact = cfg().sections.filter(s => s.mode === 'exact').map(s => s.title.toLowerCase()).join(', ')
-    ctx.confirmBox(`Aplikovat profil na ${t}?`, `Sekce s přesnou sadou (${esc(exact)}) v ${esc(t)} smažou nebo deaktivují vše, co v profilu není — třeba demo produkty a ostatní země. Doporučuji nejdřív „Zkusit nanečisto".`, '',
+    ctx.confirmBox(`Použít profil na ${t}?`, `Obchod ${esc(t)} se srovná podle profilu: ${cfg().sections.map(x => esc(x.effect.replace(/^Při použití /, ''))).join(' ')} Doporučuji nejdřív „Ukázat, co se změní“.`, '',
       // Checked again on confirm: the files could change while the dialog was open.
       async () => {
         if (dirty() || P.invalid.size) { ctx.line('✗ Profil má neuložené změny — aplikaci jsem nespustil.', 'e'); return }
@@ -349,10 +369,24 @@ async function save() {
   return ok
 }
 
-async function loadCarriers() {
+// Fills the carrier pickers once per folder, from a running version; without one the field stays a plain number.
+function ensureCarriers() {
+  if (P.carriers || P.carriersBusy || !carrierSource()) return
+  P.carriersBusy = true
+  loadCarriers().finally(() => {
+    P.carriersBusy = false
+    // Rebuild only when nothing typed would be lost; otherwise the list shows on the next rebuild.
+    if (ctx.S.view === 'profiles' && !P.invalid.size) { refreshLight(); ctx.render() }
+  })
+}
+function carrierSource() {
   const { S, stack } = ctx
-  const tag = S.versions.find(v => v.tag === stack.primary(S.env) && S.cont[v.tag] === 'running')?.tag ?? S.versions.find(v => S.cont[v.tag] === 'running')?.tag
-  if (!tag) { ctx.line('✗ Dopravce vypíše jen běžící verze — žádná neběží.', 'e'); return }
+  return S.versions.find(v => v.tag === stack.primary(S.env) && S.cont[v.tag] === 'running')?.tag ?? S.versions.find(v => S.cont[v.tag] === 'running')?.tag
+}
+async function loadCarriers() {
+  const { S } = ctx
+  const tag = carrierSource()
+  if (!tag) return
   const countries = [...new Set((field({ path: ['locations', 'countries'] }).value ?? []).map(c => String(c?.iso ?? '').toLowerCase()).filter(c => /^[a-z]{2}$/.test(c)))]
   const found = new Map([['zpoint', 'Zásilkovna výdejní místa (všechny země)']])
   for (const cc of countries) {
@@ -362,7 +396,7 @@ async function loadCarriers() {
     for (const m of r.out.matchAll(/^\s*- \[([^\]]+)\] (.*)$/gm)) found.set(m[1], m[2])
   }
   P.carriers = [...found].map(([id, name]) => ({ id, name }))
-  ctx.line(`✓ ${P.carriers.length} dopravců v nabídce pole packeta_id`, 'g')
+  P.carriersFrom = tag
 }
 
 export const profilesDirty = dirty

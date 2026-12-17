@@ -59,26 +59,26 @@ export const STACKS = [{
     dryRun: tag => `make configure PS=${tag} ARGS=--dry-run`,
     carriers: (tag, country) => `make carriers PS=${tag} COUNTRY=${country}`,
     sections: [
-      { title: 'Platby na dobírku', mode: 'exact', help: 'Platební moduly, které modul Packeta bere jako dobírku (COD).',
+      { title: 'Platby na dobírku', help: 'Platební moduly, které modul Packeta bere jako dobírku (COD).', effect: 'Při použití budou jako dobírka označené jen tyto platební moduly.',
         fields: [{ path: ['cod_payments'], type: 'chips', placeholder: '+ modul, Enter' }] },
-      { title: 'Zóny a země', mode: 'exact', help: 'Jen tyto zóny a země zůstanou aktivní, ostatní se deaktivují. Uprav podle toho, co zrovna testuješ.',
+      { title: 'Zóny a země', help: 'Uprav podle toho, které země zrovna testuješ. Každá země patří do jedné zóny.', effect: 'Při použití zůstanou v obchodě aktivní jen tyto zóny a země, ostatní se deaktivují.',
         fields: [
           { path: ['locations', 'zones'], label: 'Zóny', type: 'chips', placeholder: '+ zóna, Enter' },
           { path: ['locations', 'countries'], label: 'Země', type: 'table', cols: [
             { k: 'iso', label: 'Země (ISO)', type: 'iso', w: 110 },
             { k: 'zone', label: 'Zóna', type: 'zone' }] },
         ] },
-      { title: 'Dopravci', mode: 'additive', help: 'PS dopravci napojení na Zásilkovnu, párují se podle packeta_id. Typ, zóny a validace se odvodí z dopravce.',
+      { title: 'Dopravci', help: 'Dopravci v obchodě napojení na dopravce Zásilkovny. Typ, zóny a validace se odvodí z vybraného dopravce.', effect: 'Při použití se přidají dopravci, kteří v obchodě ještě nejsou (podle dopravce Zásilkovny). Nic se nemaže.',
         fields: [{ path: ['carriers'], type: 'table', carriers: true, cols: [
           { k: 'name', label: 'Název v obchodě', type: 'text' },
-          { k: 'packeta_id', label: 'Dopravce Zásilkovny (packeta_id)', type: 'id', list: 'carrier-list', w: 230 }] }] },
-      { title: 'Testovací produkty', mode: 'exact', help: 'Nahradí demo produkty z instalace. Produkt bez váhy = nech váhu prázdnou.',
+          { k: 'packeta_id', label: 'Dopravce Zásilkovny', type: 'carrier', w: 320 }] }] },
+      { title: 'Testovací produkty', help: 'Produkt bez váhy = nech váhu prázdnou. 18+ označí produkt pro dospělé.', effect: 'Při použití se ostatní produkty v obchodě smažou (i demo produkty z instalace) a vzniknou jen tyto.',
         fields: [{ path: ['products'], type: 'table', cols: [
           { k: 'name', label: 'Název', type: 'text' },
           { k: 'price', label: 'Cena', type: 'number', w: 90 },
           { k: 'weight', label: 'Váha kg', type: 'number', optional: true, w: 90 },
           { k: 'adult', label: '18+', type: 'bool', w: 50 }] }] },
-      { title: 'Zákazník pro FE testy', mode: 'upsert', help: 'Registrovaný zákazník pro login na frontendu, páruje se podle e-mailu. Adresy jsou přesná sada.',
+      { title: 'Zákazník', help: 'Registrovaný zákazník pro přihlášení na frontendu při testech.', effect: 'Při použití se zákazník najde podle e-mailu a aktualizuje (nebo vznikne); jeho adresy se nahradí těmito.',
         fields: [
           { path: ['customer', 'email'], label: 'E-mail', type: 'text' },
           { path: ['customer', 'password'], label: 'Heslo', type: 'text' },
