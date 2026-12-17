@@ -162,7 +162,7 @@ export function syncProfileControls() {
   if (!st) return
   const d = dirty(), bad = P.invalid.size > 0
   st.className = bad || d ? 'dirty' : 'clean'
-  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Uloženo'
+  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny — Nanečisto i Aplikovat je nejdřív uloží' : 'Uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
   const sel = document.getElementById('ptarget')
   const running = ctx.S.versions.filter(v => ctx.S.cont[v.tag] === 'running').map(v => v.tag)
@@ -171,7 +171,7 @@ export function syncProfileControls() {
   if ([...sel.options].map(o => o.value).join() !== running.join()) sel.innerHTML = running.map(t => `<option>${esc(t)}</option>`).join('')
   if (running.includes(want)) { sel.value = want; P.target = want }
   sel.onchange = () => { P.target = sel.value }
-  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = d || bad || !running.length
+  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = bad || !running.length
 }
 function refreshLight() {
   // The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
@@ -243,7 +243,16 @@ export async function onProfilesClick(b) {
     return true
   }
   if (d.psave !== undefined) { await save(); return true }
-  if ((d.pdry !== undefined || d.papply !== undefined) && !(await sameOnDisk(document.getElementById('ptarget').value))) return false
+  if (d.pdry !== undefined || d.papply !== undefined) {
+    const t = document.getElementById('ptarget').value
+    // configure reads the files on disk, so unsaved edits are saved first; a failed save stops the run.
+    if (dirty()) {
+      const saved = await save()
+      syncProfileControls()
+      if (!saved) { ctx.line('✗ Profil se nepodařilo uložit, configure jsem nespustil.', 'e'); return false }
+    }
+    if (!(await sameOnDisk(t))) return false
+  }
   if (d.pdry !== undefined) { ctx.run(cfg().dryRun(document.getElementById('ptarget').value), document.getElementById('ptarget').value); return false }
   if (d.papply !== undefined) {
     const t = document.getElementById('ptarget').value
@@ -306,13 +315,16 @@ async function sameOnDisk(target) {
 }
 
 // Saves every changed file (base and overrides), each only if nobody changed it on disk since it was loaded.
+// Returns whether everything is on disk now.
 async function save() {
-  if (P.invalid.size) return
+  if (P.invalid.size) return false
+  let ok = true
   for (const f of Object.values(P.files).filter(x => x.dirty)) {
     let disk
-    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — neuložil jsem ho.`, 'e'); continue }
+    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — neuložil jsem ho.`, 'e'); ok = false; continue }
     if (disk !== f.original) {
       ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — změny jsem neuložil. „Načíst znovu" je zahodí a načte aktuální soubor.`, 'e')
+      ok = false
       continue
     }
     const text = f.doc.toString(YAML_OPTS), rev = f.rev
@@ -322,8 +334,10 @@ async function save() {
       // An edit made while the write ran is not on disk yet and stays unsaved.
       f.dirty = f.rev !== rev
       ctx.line(`✓ uloženo: ${f.path}`, 'g')
-    } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e') }
+      if (f.dirty) ok = false
+    } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e'); ok = false }
   }
+  return ok
 }
 
 async function loadCarriers() {
