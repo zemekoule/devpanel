@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 let tray = null
 let last = ''
+let owned = []
 
 // Menu bar item: how many versions run, start/stop and links per version.
 export async function updateTray(stack, S, act) {
@@ -12,7 +13,7 @@ export async function updateTray(stack, S, act) {
   if (key === last && tray) return
   last = key
 
-  const items = []
+  const items = [], made = []
   for (const v of S.docker ? S.versions : []) {
     const r = S.cont[v.tag] === 'running'
     const sub = [await MenuItem.new({ text: r ? 'Zastavit' : 'Spustit', action: () => (r ? act.stop : act.start)(v.tag) })]
@@ -20,11 +21,13 @@ export async function updateTray(stack, S, act) {
       sub.push(await MenuItem.new({ text: 'Obchod', action: () => act.open(stack.url(v.tag)) }))
       sub.push(await MenuItem.new({ text: 'Administrace', action: () => act.open(stack.admin(v.tag, S.env)) }))
     }
+    made.push(...sub)
     items.push(await Submenu.new({ text: `${v.tag} — ${r ? 'běží' : 'zastaveno'}`, items: sub }))
   }
   if (items.length) items.push(await PredefinedMenuItem.new({ item: 'Separator' }))
   items.push(await MenuItem.new({ text: 'Otevřít panel', action: async () => { const w = getCurrentWindow(); await w.show(); await w.setFocus() } }))
   const menu = await Menu.new({ items })
+  made.push(...items, menu)
   const title = S.docker ? `${stack.short} ${on.length}/${S.versions.length}` : `${stack.short} –`
   const tooltip = !S.docker ? 'Stav Dockeru nejde zjistit' : on.length ? 'Běží: ' + on.map(v => v.tag).join(', ') : 'Nic neběží'
 
@@ -36,4 +39,8 @@ export async function updateTray(stack, S, act) {
     await tray.setTooltip(tooltip)
     await tray.setMenu(menu)
   }
+  // Menu objects are native resources: the replaced menu has to be released explicitly.
+  const old = owned
+  owned = made
+  for (const r of old) r.close().catch(() => {})
 }

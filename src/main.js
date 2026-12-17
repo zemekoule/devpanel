@@ -24,14 +24,20 @@ const S = { ok: false, instRoot: '', view: 'overview', filter: '', root: '', env
 const mk = (m, tag, extra) => 'make ' + m + (tag ? ` ${stack.param}=${tag}` : '') + (extra || '')
 
 /* console */
-function line(t, cls) {
+// Streamed output arrives in arbitrary chunks, so it is appended as is; own messages start on a fresh line.
+let atLineStart = true
+function write(t, cls) {
   const pre = $('#cout')
-  if (!pre) return
+  if (!pre || !t) return
   const s = document.createElement('span')
   if (cls) s.className = cls
-  s.textContent = t.endsWith('\n') ? t : t + '\n'
+  s.textContent = t
   pre.appendChild(s)
   pre.scrollTop = pre.scrollHeight
+  atLineStart = t.endsWith('\n')
+}
+function line(t, cls) {
+  write((atLineStart ? '' : '\n') + (t.endsWith('\n') ? t : t + '\n'), cls)
 }
 // Every command goes through here or inTerminal: no stack, no command; one command per version at a time.
 function guard(key) {
@@ -44,7 +50,7 @@ function run(cmd, key) {
   if (key) S.busy[key] = true
   $('#con').dataset.min = 'false'
   line('$ ' + cmd, 'p')
-  const id = api.spawn(cmd, S.root, chunk => line(ansi(chunk).replace(/\n$/, '')), code => {
+  const id = api.spawn(cmd, S.root, chunk => write(ansi(chunk)), code => {
     delete S.procs[id]
     if (key) delete S.busy[key]
     line(code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, code === 0 ? 'g' : 'e')
@@ -79,7 +85,7 @@ async function loadStatic() {
 }
 const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
-docker ps -a --format '{{.Names}}\t{{.State}}'
+docker ps -a --format '{{.Names}}\t{{.State}}' || { echo __PS_FAILED__; exit 0; }
 echo __PORT__; docker port dev_traefik 80 2>/dev/null
 echo __NET__; docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' dev_traefik 2>/dev/null; true`
 // One status probe at a time: a slow Docker must not pile up shells or let an older answer win.
@@ -96,6 +102,7 @@ async function probe() {
   if (r.code === null && !r.out.includes('__PORT__')) n.err = 'Docker neodpověděl do 15 s.'
   else if (r.out.includes('__NO_CLI__')) n.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).'
   else if (r.out.includes('__DOCKER_DOWN__')) n.docker = false
+  else if (r.out.includes('__PS_FAILED__')) n.err = 'docker ps skončil chybou: ' + (r.out.split('__PS_FAILED__')[0].trim().split('\n').pop() || '?')
   else if (!r.out.includes('__PORT__')) n.err = r.out.trim().split('\n').pop() || 'neznámá chyba'
   else {
     n.docker = true
@@ -222,7 +229,11 @@ function confirmBox(title, html, word, ok) {
 }
 function runCmd(id) {
   const c = stack.commands[id]
-  const tag = c.v ? ($('#cv' + id)?.value || stack.primary(S.env)) : ''
+  const tag = c.v ? ($('#cv' + id)?.value || '') : ''
+  if (c.v && !S.versions.some(v => v.tag === tag) && !(c.inst && S.inst.includes(tag))) {
+    line(`✗ ${c.t}: není vybraná známá verze — příkaz jsem nespustil.`, 'e')
+    return
+  }
   let extra = ''
   if (c.country) {
     const co = $('#cc' + id)?.value

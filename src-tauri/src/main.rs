@@ -175,16 +175,17 @@ fn kill_group(pid: u32) {
     let _ = Command::new("/bin/kill").args(["-TERM", &format!("-{pid}")]).status();
 }
 
-// SIGTERM, and SIGKILL when the group is still there after a grace period, so a stuck probe cannot hang the caller.
+// SIGTERM, then SIGKILL for the whole group after a grace period, so a stuck probe cannot hang the caller.
 fn stop_group(child: &mut std::process::Child) {
     kill_group(child.id());
     let grace = Instant::now() + Duration::from_secs(2);
     while Instant::now() < grace {
         if let Ok(Some(_)) = child.try_wait() {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(50));
     }
+    // Also when the direct child is gone: a descendant may still hold the output pipes open.
     let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).status();
     let _ = child.wait();
 }
