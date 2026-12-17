@@ -25,7 +25,9 @@ const mk = (m, tag, extra) => 'make ' + m + (tag ? ` ${stack.param}=${tag}` : ''
 
 /* console */
 // Streamed output arrives in arbitrary chunks, so it is appended as is; own messages start on a fresh line.
-let atLineStart = true
+// The console keeps the last MAX_CHUNKS pieces and scrolls once per frame, so a long session stays light.
+const MAX_CHUNKS = 4000
+let atLineStart = true, scrollQueued = false
 function write(t, cls) {
   const pre = $('#cout')
   if (!pre || !t) return
@@ -33,8 +35,12 @@ function write(t, cls) {
   if (cls) s.className = cls
   s.textContent = t
   pre.appendChild(s)
-  pre.scrollTop = pre.scrollHeight
+  while (pre.childElementCount > MAX_CHUNKS) pre.firstElementChild.remove()
   atLineStart = t.endsWith('\n')
+  if (!scrollQueued) {
+    scrollQueued = true
+    requestAnimationFrame(() => { scrollQueued = false; pre.scrollTop = pre.scrollHeight })
+  }
 }
 function line(t, cls) {
   write((atLineStart ? '' : '\n') + (t.endsWith('\n') ? t : t + '\n'), cls)
@@ -243,7 +249,8 @@ function syncTargets() {
     if (have.join() === tags.join()) continue
     // A target that vanished stays selected as unavailable; runCmd refuses it instead of retargeting.
     const gone = sel.value && !tags.includes(sel.value) ? `<option value="${esc(sel.value)}" selected disabled>${esc(sel.value)} (už není)</option>` : ''
-    sel.innerHTML = gone + tags.map(t => `<option ${t === sel.value ? 'selected' : ''}>${esc(t)}</option>`).join('')
+    const pick = sel.value || stack.primary(S.env)
+    sel.innerHTML = gone + tags.map(t => `<option ${t === pick ? 'selected' : ''}>${esc(t)}</option>`).join('')
   }
 }
 // All rows are rendered once and the filter only hides them, so picked versions and typed ARGS survive filtering.
@@ -396,8 +403,10 @@ document.addEventListener('input', e => { if (e.target.id === 'cf') { S.filter =
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette() } })
 
 /* start */
-let timer = null
+// Each boot gets a number; a boot overtaken by a newer one (settings saved meanwhile) stops before it installs a timer.
+let timer = null, bootGen = 0
 async function boot() {
+  const gen = ++bootGen
   clearInterval(timer)
   Object.assign(S, { ok: false, env: {}, versions: [], vstate: {}, docker: null, err: '', cont: {}, traefik: null, inst: [], instRoot: '', updated: null })
   S.root = await api.resolve(store.get(rootKey) || stack.defaultRoot).catch(() => '')
@@ -417,6 +426,7 @@ async function boot() {
   line(`# ${stack.name} · ${S.root}${inApp ? '' : ' (ukázková data — příkazy běží jen v aplikaci)'}`, 'c')
   try { await loadStatic() } catch (err) { line('✗ nejde načíst verze: ' + err, 'e') }
   await refresh()
+  if (gen !== bootGen) return
   timer = setInterval(() => {
     if (document.visibilityState === 'visible' || Date.now() - (S.updated || 0) > 30000) refresh().catch(err => line('✗ ' + err, 'e'))
   }, 5000)

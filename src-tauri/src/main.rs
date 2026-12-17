@@ -330,6 +330,16 @@ async fn run_update(app: &AppHandle, manual: bool) {
         Err(e) if manual => return show_error(app, format!("Kontrola aktualizací selhala: {e}")),
         Err(e) => return eprintln!("update check failed: {e}"),
     };
+    // Restarting stops every running command (see RunEvent::Exit); a build or DB operation must not die halfway.
+    if !app.state::<Procs>().0.lock().unwrap().is_empty() {
+        if manual {
+            app.dialog()
+                .message(format!("Je k dispozici verze {}, ale běží příkazy. Zkus aktualizaci, až doběhnou.", update.version))
+                .title("Aktualizace")
+                .blocking_show();
+        }
+        return;
+    }
     let install = app
         .dialog()
         .message(format!("Je k dispozici verze {}. Nainstalovat a restartovat?", update.version))
@@ -340,6 +350,12 @@ async fn run_update(app: &AppHandle, manual: bool) {
         return;
     }
     match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) if !app.state::<Procs>().0.lock().unwrap().is_empty() => {
+            app.dialog()
+                .message("Aktualizace je nainstalovaná. Mezitím se spustil příkaz, takže se projeví po dalším spuštění panelu.")
+                .title("Aktualizace")
+                .blocking_show();
+        }
         Ok(()) => app.restart(),
         Err(e) => show_error(app, format!("Instalace aktualizace selhala: {e}")),
     }
