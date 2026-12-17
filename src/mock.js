@@ -40,7 +40,7 @@ export const mock = {
   async exec() {
     const ps = ['ps91', 'ps82', 'ps178', 'dev_traefik', 'adminer', 'mailpit', 'dev_db', 'ps91foo']
       .map(n => `${n}\t${running.has(n) ? 'running' : 'exited'}`).join('\n')
-    return { out: `${ps}\n__PORT__\n0.0.0.0:80\n__NET__\ndev_shared \n`, code: 0 }
+    return { out: `${ps}\n__PORT__\n0.0.0.0:80\n__PORT443__\n0.0.0.0:443\n__NET__\ndev_shared \n`, code: 0 }
   },
   async spawn(script, cwd, key, onData, onExit) {
     const id = ++seq

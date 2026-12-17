@@ -129,6 +129,7 @@ const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
 docker ps -a --format '{{.Names}}\t{{.State}}' || { echo __PS_FAILED__; exit 0; }
 echo __PORT__; docker port dev_traefik 80 2>/dev/null
+echo __PORT443__; docker port dev_traefik 443 2>/dev/null
 echo __NET__; docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' dev_traefik 2>/dev/null; true`
 // One status probe at a time: a slow Docker must not pile up shells or let an older answer win.
 // A refresh asked for during a probe runs once more after it: that probe may have sampled Docker before the change.
@@ -154,9 +155,10 @@ async function probe() {
   else {
     n.docker = true
     const [ps, rest] = r.out.split('__PORT__')
-    const [port, net] = (rest || '').split('__NET__')
+    const [ports, net] = (rest || '').split('__NET__')
+    const [port, port443] = ports.split('__PORT443__')
     n.cont = Object.fromEntries(ps.trim().split('\n').filter(Boolean).map(l => l.split('\t')))
-    n.traefik = n.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
+    n.traefik = n.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !(port443 || '').trim() ? 'noport443' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
   }
   for (const v of versions) n.vstate[v.tag] = await stack.versionState(api, root, v.tag)
   const inst = await api.listDir((instRoot || root) + '/instances').catch(() => [])
@@ -217,7 +219,7 @@ function overview() {
   if (S.docker === null) return S.err ? `<div class="alert"><b>Stav nejde zjistit.</b><span>${esc(S.err)}</span></div>` : '<p class="meta">Zjišťuji stav…</p>'
   let h = ''
   const tr = S.traefik
-  if (tr === 'noport' || tr === 'nonet') h += `<div class="alert"><b>Weby nepojedou.</b><span>Traefik běží, ale ${tr === 'noport' ? 'neposlouchá na portu 80' : 'není v síti dev_shared'}. Oprava znovu vytvoří jen Traefik.</span><button class="btn red" type="button" data-fix ${S.busy[ALL] ? 'disabled' : ''}>Opravit Traefik</button></div>`
+  if (tr === 'noport' || tr === 'noport443' || tr === 'nonet') h += `<div class="alert"><b>Weby nepojedou.</b><span>Traefik běží, ale ${tr === 'noport' ? 'neposlouchá na portu 80' : tr === 'noport443' ? 'neposlouchá na portu 443' : 'není v síti dev_shared'}. Oprava znovu vytvoří jen Traefik.</span><button class="btn red" type="button" data-fix ${S.busy[ALL] ? 'disabled' : ''}>Opravit Traefik</button></div>`
   if (tr === 'down' && S.versions.some(v => S.cont[v.tag] === 'running')) h += `<div class="alert"><b>Traefik neběží.</b><span>Weby nebudou dostupné.</span><button class="btn red" type="button" data-shared ${S.busy[ALL] ? 'disabled' : ''}>Spustit sdílené služby</button></div>`
   const prim = stack.primary(S.env)
   h += '<div class="grid">' + S.versions.map(v => {
@@ -312,6 +314,11 @@ function runCmd(id) {
   if (a) extra += ' ARGS=' + q(a)
   const cmd = mk(c.m, tag, extra)
   // make down-all looks for instances in its own checkout; from a worktree it would not see the agents' and stop their DB.
+  // bin/drop ignores failing docker commands and still deletes src/: without a reachable Docker it would delete only half.
+  if (c.m === 'drop' && S.docker !== true) {
+    line(`✗ ${c.t}: Docker teď neodpovídá — mazání by smazalo jen soubory a databázi s image nechalo. Příkaz jsem nespustil.`, 'e')
+    return
+  }
   if (c.m === 'down-all' && S.instRoot !== S.root) {
     line(S.instRoot ? `✗ ${c.t}: složka stacku je worktree a instance agentů jsou v ${S.instRoot} — spusť to tam (Nastavení).`
       : `✗ ${c.t}: nepodařilo se ověřit, kde jsou instance agentů (git neodpověděl) — příkaz jsem nespustil.`, 'e')
@@ -412,14 +419,14 @@ async function boot() {
   S.root = await api.resolve(store.get(rootKey) || stack.defaultRoot).catch(() => '')
   // Rebuild only the first time: the console and stop buttons of running commands must survive a settings change.
   if (!$('#view')) shell()
+  // Locks, output and stop buttons of commands still running from before a reload come back first, whatever the folder.
+  await adopt()
   if (!S.root || !(await api.exists(S.root + '/Makefile').catch(() => false))) {
     S.view = 'missing'
     render()
     put($('#view'), `<div class="alert"><b>Složka dev-stacku nenalezena.</b><span>Nastav cestu ke kořeni ${esc(stack.name)} dev-stacku.</span><button class="btn pri" type="button" id="settings2">Nastavení</button></div>`)
     return
   }
-  // Locks of commands still running from before a reload must be back before anything can start.
-  await adopt()
   S.ok = true
   S.view = 'overview'
   render()
