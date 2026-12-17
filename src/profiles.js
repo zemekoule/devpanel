@@ -381,7 +381,11 @@ export async function onProfilesClick(b) {
     pickBox(carrier ? 'Vyber dopravce Zásilkovny' : 'Vyber zemi', carrier ? () => carrierList() ?? [ZPOINT] : () => COUNTRIES,
       carrier ? q => (/^\d+$/.test(q) ? q : null) : () => null, carrier ? carrierNote : () => '', value => {
         if (P.tab !== tab) { ctx.line('✗ Mezitím ses přepnul na jiné nastavení — výběr jsem nepoužil.', 'e'); return }
-        setValue(field(f).doc, [...f.path, Number(i), k], convert(c, value))
+        const doc = field(f).doc, at = [...f.path, Number(i)], had = doc.hasIn([...at, k])
+        setValue(doc, [...at, k], convert(c, value))
+        // A key the new row did not have yet goes to its column's place, not to the end of the row.
+        const pos = key => { const n = f.cols.findIndex(x => x.k === String(key?.value ?? key)); return n < 0 ? f.cols.length : n }
+        if (!had) doc.getIn(at, true).items.sort((a, b) => pos(a.key) - pos(b.key))
         touch()
         refreshLight()
         ctx.render()
