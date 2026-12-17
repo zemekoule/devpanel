@@ -281,9 +281,9 @@ export function syncProfileControls() {
   document.querySelector('[data-pdiscard]').disabled = !d && !P.invalid.size
   // Versions read after the view opened (right after start) get their tabs without rebuilding the form.
   const tabs = document.getElementById('ptabs')
-  if (tabs && [...tabs.children].map(b => b.dataset.pt).join() !== ['base', ...ctx.S.versions.map(v => v.tag)].join()) {
-    // A removed version cannot stay open: its form goes, its unsaved edits stay and are still checked before a save.
-    if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) { P.tab = 'base'; invalidate(); ctx.render(); return }
+  if (tabs && [...tabs.children].map(b => b.dataset.pt).join() !== tabList().join()) {
+    // A removed version without unsaved edits has no tab any more: its form goes too.
+    if (!tabList().includes(P.tab)) { P.tab = 'base'; invalidate(); ctx.render(); return }
     tabs.innerHTML = tabsHtml()
     loadVersions().then(syncProfileControls)
   }
