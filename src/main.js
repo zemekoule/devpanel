@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event'
 import { api, inApp } from './api.js'
 import { STACKS } from './stacks.js'
 import { updateTray } from './tray.js'
-import { initProfiles, prepareProfiles, profilesView, afterRender, syncProfileControls, onProfilesClick, onProfilesInput, onProfilesEnter } from './profiles.js'
+import { initProfiles, prepareProfiles, profilesView, afterRender, syncProfileControls, profilesDirty, onProfilesClick, onProfilesInput, onProfilesEnter } from './profiles.js'
 
 const stack = STACKS[0]
 const $ = s => document.querySelector(s)
@@ -344,6 +344,7 @@ function settings() {
     if (e.target === ov || e.target.closest('[data-c]')) return close()
     if (!e.target.closest('[data-o]')) return
     const v = $('#sroot').value.trim().replace(/\/$/, '')
+    if (profilesDirty()) { $('#serr').textContent = 'Máš neuložené změny profilů — ulož je, nebo je zahoď přes „Načíst znovu".'; return }
     if (!(await api.exists(v + '/Makefile').catch(() => false))) { $('#serr').textContent = 'V té složce není Makefile.'; return }
     store.set(rootKey, v)
     close()

@@ -1,4 +1,4 @@
-import { parseDocument, Scalar } from 'yaml'
+import { parseDocument, Scalar, isScalar, isSeq, isMap } from 'yaml'
 
 // Profile editor over the stack's YAML files. Edits go into the parsed document in place, so comments, order
 // and the flow style of rows survive a save; only the touched values change.
@@ -30,6 +30,7 @@ async function load(tab) {
     f.original = await readOrNull(path)
     f.doc = parseDocument(f.original ?? '')
     if (f.doc.errors.length) f.error = `${path} není platný YAML: ${f.doc.errors[0].message}`
+    else f.error = shapeError(f.doc, path)
   } catch (err) { f.error = `${path} nejde přečíst: ${err}` }
   P.files[tab] = f
 }
@@ -67,6 +68,26 @@ function list(doc, items) {
   for (const it of items ?? []) seq.add(it && typeof it === 'object' ? row(doc, it) : scalar(doc, it))
   return seq
 }
+// The editor knows each field as a list of scalars, a list of maps or a scalar; anything else it cannot show safely.
+function shapeError(doc, path) {
+  for (const sec of cfg().sections) {
+    for (const f of sec.fields) {
+      const n = doc.getIn(f.path, true)
+      if (n === undefined || n === null) continue
+      const ok = f.type === 'text' ? isScalar(n)
+        : isSeq(n) && n.items.every(it => (f.type === 'chips' ? isScalar(it) : isMap(it)))
+      if (!ok) return `${path}: pole ${f.path.join('.')} má jiný tvar, než editor čeká (${f.type === 'text' ? 'hodnota' : f.type === 'chips' ? 'seznam hodnot' : 'seznam záznamů'}).`
+    }
+  }
+  return ''
+}
+// Changes the value of an existing scalar in place, so its inline comment and quoting survive.
+function setValue(doc, path, v) {
+  const n = doc.getIn(path, true)
+  if (!isScalar(n)) return doc.setIn(path, scalar(doc, v))
+  n.value = v
+  if (n.type === Scalar.PLAIN && typeof v === 'string' && !/^[A-Za-z_][\w.-]*$/.test(v)) n.type = Scalar.QUOTE_DOUBLE
+}
 function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 
 /* render */
@@ -74,7 +95,6 @@ const esc = s => ctx.esc(s)
 export function profilesView() {
   const { S } = ctx
   // The form is rebuilt from the documents, which never hold invalid input, so no field is invalid afterwards.
-  P.invalid.clear()
   const tabs = ['base', ...S.versions.map(v => v.tag)]
   let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}${P.files[t]?.dirty ? ' ●' : ''}</button>`).join('')}</div>`
   const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
@@ -167,6 +187,8 @@ function convert(c, raw) {
 // Returns true when the view has to be rebuilt (structure changed), false when only values changed.
 export async function onProfilesClick(b) {
   const d = b.dataset
+  // Invalid input is not in the document; rebuilding the form now would silently bring back the old value.
+  if (P.invalid.size && d.preload === undefined) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Načíst znovu").', 'e'); return false }
   if (d.pt) {
     if (d.pt === P.tab) return false
     P.tab = d.pt
@@ -214,6 +236,7 @@ export async function onProfilesClick(b) {
     return true
   }
   if (d.psave !== undefined) { await save(); return true }
+  if ((d.pdry !== undefined || d.papply !== undefined) && !(await sameOnDisk(document.getElementById('ptarget').value))) return false
   if (d.pdry !== undefined) { ctx.run(cfg().dryRun(document.getElementById('ptarget').value), document.getElementById('ptarget').value); return false }
   if (d.papply !== undefined) {
     const t = document.getElementById('ptarget').value
@@ -227,7 +250,7 @@ export async function onProfilesClick(b) {
 export function onProfilesInput(el) {
   if (el.dataset.f) {
     const f = fieldById(el.dataset.f)
-    field(f).doc.setIn(f.path, scalar(field(f).doc, el.value))
+    setValue(field(f).doc, f.path, el.value)
   } else if (el.dataset.c) {
     const [id, i, k] = el.dataset.c.split(':')
     const f = fieldById(id), c = f.cols.find(x => x.k === k), { doc } = field(f)
@@ -238,7 +261,7 @@ export function onProfilesInput(el) {
     if (bad) P.invalid.add(el.dataset.c); else P.invalid.delete(el.dataset.c)
     if (!bad) {
       if (v === undefined || v === false) doc.deleteIn([...f.path, Number(i), k])
-      else doc.setIn([...f.path, Number(i), k], scalar(doc, v))
+      else setValue(doc, [...f.path, Number(i), k], v)
     }
   } else return false
   touch()
@@ -253,6 +276,19 @@ export function onProfilesEnter(el) {
   if (seq?.add) seq.add(scalar(doc, v))
   else doc.setIn(f.path, list(doc, [v]))
   touch()
+  return true
+}
+
+// make configure reads the files on disk: they must still be what the editor shows, or the run would apply something unseen.
+async function sameOnDisk(target) {
+  for (const f of [P.files.base, P.files[target]].filter(Boolean)) {
+    let disk
+    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err}`, 'e'); return false }
+    if (disk !== f.original) {
+      ctx.line(`✗ ${f.path} se změnil mimo panel — editor ukazuje starý stav. Nejdřív „Načíst znovu", pak spusť znovu.`, 'e')
+      return false
+    }
+  }
   return true
 }
 

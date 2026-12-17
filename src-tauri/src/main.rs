@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -79,10 +80,16 @@ fn write_text(path: String, content: String) -> Result<(), String> {
     let path = std::path::PathBuf::from(expand(&path));
     let name = path.file_name().ok_or("chybí název souboru")?.to_string_lossy().into_owned();
     let tmp = path.with_file_name(format!(".{name}.devpanel-tmp"));
-    std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
-    // The new file takes over the old one's permissions; the profile holds a password and may be kept private.
-    if let Ok(meta) = std::fs::metadata(&path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    // Private while being written; then the old file's permissions (a new file gets the usual 0644).
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        let perms = std::fs::metadata(&path).map(|m| m.permissions()).unwrap_or_else(|_| std::fs::Permissions::from_mode(0o644));
+        std::fs::set_permissions(&tmp, perms)
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
     }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
