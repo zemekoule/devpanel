@@ -5,7 +5,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -82,12 +82,12 @@ fn resolve(path: String) -> Result<String, String> {
     std::fs::canonicalize(expand(&path)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
 }
 
-fn read_all(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+fn read_all(mut stream: impl Read + Send + 'static, idx: usize, tx: mpsc::Sender<(usize, String)>) {
     thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stream.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    })
+        let _ = tx.send((idx, String::from_utf8_lossy(&buf).into_owned()));
+    });
 }
 
 // Runs to the end and returns all output; after `timeout` seconds it stops the command (code is then None).
@@ -100,8 +100,9 @@ async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Outpu
             .process_group(0)
             .spawn()
             .map_err(|e| e.to_string())?;
-        let out = read_all(child.stdout.take().expect("piped stdout"));
-        let err = read_all(child.stderr.take().expect("piped stderr"));
+        let (tx, rx) = mpsc::channel();
+        read_all(child.stdout.take().expect("piped stdout"), 0, tx.clone());
+        read_all(child.stderr.take().expect("piped stderr"), 1, tx);
         let deadline = timeout.map(|s| Instant::now() + Duration::from_secs(s));
         let code = loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -113,9 +114,21 @@ async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Outpu
             }
             thread::sleep(Duration::from_millis(50));
         };
-        let mut text = out.join().unwrap_or_default();
-        text.push_str(&err.join().unwrap_or_default());
-        Ok(Output { out: text, code })
+        // The pipes can outlive the shell (a background descendant keeps them open): drain them within the same deadline.
+        let mut parts = [String::new(), String::new()];
+        let mut code = code;
+        for _ in 0..2 {
+            let wait = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(wait) {
+                Ok((idx, text)) => parts[idx] = text,
+                Err(_) => {
+                    let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).status();
+                    code = None;
+                    break;
+                }
+            }
+        }
+        Ok(Output { out: parts.concat(), code })
     })
     .await
     .map_err(|e| e.to_string())?

@@ -40,9 +40,16 @@ function line(t, cls) {
   write((atLineStart ? '' : '\n') + (t.endsWith('\n') ? t : t + '\n'), cls)
 }
 // Every command goes through here or inTerminal: no stack, no command; one command per version at a time.
+// ALL = an operation on the whole stack (down-all, shared services); it excludes every other operation and vice versa.
+const ALL = '*'
 function guard(key) {
   if (!S.ok) { line('✗ Složka dev-stacku není platná — příkaz jsem nespustil.', 'e'); return false }
-  if (key && S.busy[key]) { line(`✗ Pro ${key} už běží jiný příkaz — počkej, až doběhne.`, 'e'); return false }
+  const clash = key === ALL ? Object.keys(S.busy).length > 0 : S.busy[ALL] || (key && S.busy[key])
+  if (clash) {
+    line(key === ALL ? '✗ Běží jiný příkaz — operace pro celý stack počká, až doběhne.'
+      : S.busy[ALL] ? '✗ Běží operace pro celý stack — počkej, až doběhne.' : `✗ Pro ${key} už běží jiný příkaz — počkej, až doběhne.`, 'e')
+    return false
+  }
   return true
 }
 function run(cmd, key) {
@@ -74,14 +81,17 @@ function inTerminal(cmd) {
 
 /* state */
 async function loadStatic() {
-  const envTxt = await api.readText(S.root + '/.env').catch(() => '')
-  S.env = Object.fromEntries(envTxt.split('\n').map(l => l.match(/^([A-Z0-9_]+)=(.*)$/)).filter(Boolean)
+  const root = S.root
+  const envTxt = await api.readText(root + '/.env').catch(() => '')
+  const env = Object.fromEntries(envTxt.split('\n').map(l => l.match(/^([A-Z0-9_]+)=(.*)$/)).filter(Boolean)
     .map(m => [m[1], m[2].replace(/^["']|["']$/g, '')]))
-  S.versions = await stack.versions(api, S.root)
+  const versions = await stack.versions(api, root)
   // bin/instance keeps instances in the main checkout even when the stack is opened from a worktree.
-  const g = await api.exec('git rev-parse --path-format=absolute --git-common-dir', S.root, 5).catch(() => ({ code: 1 }))
+  const g = await api.exec('git rev-parse --path-format=absolute --git-common-dir', root, 5).catch(() => ({ code: 1 }))
   const common = g.code === 0 ? g.out.trim().split('\n').pop() : ''
-  S.instRoot = common.endsWith('/.git') ? common.slice(0, -5) : S.root
+  // The stack folder changed meanwhile: this read belongs to another checkout.
+  if (root !== S.root) return
+  Object.assign(S, { env, versions, instRoot: common.endsWith('/.git') ? common.slice(0, -5) : root })
 }
 const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
 docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
@@ -165,8 +175,8 @@ function overview() {
   if (S.docker === null) return S.err ? `<div class="alert"><b>Stav nejde zjistit.</b><span>${esc(S.err)}</span></div>` : '<p class="meta">Zjišťuji stav…</p>'
   let h = ''
   const tr = S.traefik
-  if (tr === 'noport' || tr === 'nonet') h += `<div class="alert"><b>Weby nepojedou.</b><span>Traefik běží, ale ${tr === 'noport' ? 'neposlouchá na portu 80' : 'není v síti dev_shared'}. Oprava znovu vytvoří jen Traefik.</span><button class="btn red" type="button" data-fix ${S.busy.fix ? 'disabled' : ''}>Opravit Traefik</button></div>`
-  if (tr === 'down' && S.versions.some(v => S.cont[v.tag] === 'running')) h += `<div class="alert"><b>Traefik neběží.</b><span>Weby nebudou dostupné.</span><button class="btn red" type="button" data-shared ${S.busy.shared ? 'disabled' : ''}>Spustit sdílené služby</button></div>`
+  if (tr === 'noport' || tr === 'nonet') h += `<div class="alert"><b>Weby nepojedou.</b><span>Traefik běží, ale ${tr === 'noport' ? 'neposlouchá na portu 80' : 'není v síti dev_shared'}. Oprava znovu vytvoří jen Traefik.</span><button class="btn red" type="button" data-fix ${S.busy[ALL] ? 'disabled' : ''}>Opravit Traefik</button></div>`
+  if (tr === 'down' && S.versions.some(v => S.cont[v.tag] === 'running')) h += `<div class="alert"><b>Traefik neběží.</b><span>Weby nebudou dostupné.</span><button class="btn red" type="button" data-shared ${S.busy[ALL] ? 'disabled' : ''}>Spustit sdílené služby</button></div>`
   const prim = stack.primary(S.env)
   h += '<div class="grid">' + S.versions.map(v => {
     const st = S.cont[v.tag], on = st === 'running', vs = S.vstate[v.tag] || {}, b = S.busy[v.tag]
@@ -195,8 +205,9 @@ function syncTargets() {
     const tags = [...S.versions.map(v => v.tag), ...(c.inst ? S.inst : [])]
     const have = [...sel.options].map(o => o.value)
     if (have.join() === tags.join()) continue
-    const keep = tags.includes(sel.value) ? sel.value : stack.primary(S.env)
-    sel.innerHTML = tags.map(t => `<option ${t === keep ? 'selected' : ''}>${esc(t)}</option>`).join('')
+    // A target that vanished stays selected as unavailable; runCmd refuses it instead of retargeting.
+    const gone = sel.value && !tags.includes(sel.value) ? `<option value="${esc(sel.value)}" selected disabled>${esc(sel.value)} (už není)</option>` : ''
+    sel.innerHTML = gone + tags.map(t => `<option ${t === sel.value ? 'selected' : ''}>${esc(t)}</option>`).join('')
   }
 }
 function commands() {
@@ -243,7 +254,7 @@ function runCmd(id) {
   const a = c.args !== undefined ? ($('#ca' + id)?.value || '').trim() : ''
   if (a) extra += ' ARGS=' + q(a)
   const cmd = mk(c.m, tag, extra)
-  const go = () => c.term ? inTerminal(cmd) : run(cmd, c.v && tag ? tag : null)
+  const go = () => c.term ? inTerminal(cmd) : run(cmd, c.all ? ALL : c.v ? tag : null)
   if (c.danger) confirmBox(c.t + (tag ? ' ' + tag : ''), esc(c.danger) + '. Příkaz: <code>' + esc(cmd) + '</code>', c.m === 'drop' ? tag : '', go)
   else go()
 }
@@ -285,6 +296,7 @@ function palette() {
     cur = items.filter(i => (i.t + ' ' + i.c).toLowerCase().includes(s))
     sel = Math.min(sel, Math.max(cur.length - 1, 0))
     ul.innerHTML = cur.map((i, n) => `<li role="option" data-i="${n}" aria-selected="${n === sel}">${esc(i.t)}<code>${esc(i.c)}</code></li>`).join('') || '<li>Nic nenalezeno</li>'
+    ul.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }
   const close = () => ov.remove()
   const pick = n => { const it = cur[n]; if (!it) return; close(); it.f() }
@@ -313,8 +325,8 @@ document.addEventListener('click', e => {
   else if (d.api) { const [t, to] = d.api.split(':'); if ((S.vstate[t] || {}).api !== to) run(mk('api-' + to, t), t) }
   else if (d.dev) run(mk((S.vstate[d.dev] || {}).dev === true ? 'dev-off' : 'dev-on', d.dev), d.dev)
   else if (d.term) { const [m, t] = d.term.split(':'); inTerminal(mk(m, t)) }
-  else if (d.fix !== undefined) run(stack.traefikFix, 'fix')
-  else if (d.shared !== undefined) run('make shared', 'shared')
+  else if (d.fix !== undefined) run(stack.traefikFix, ALL)
+  else if (d.shared !== undefined) run('make shared', ALL)
   else if (d.idown) confirmBox('Shodit ' + d.idown + '?', 'Instance patří agentovi — pokud na ní ještě pracuje, přijde o ni. Smaže kontejner, schéma i soubory instance.', '', () => run('make instance-down NAME=' + d.idown, d.idown))
   else if (d.run) runCmd(+d.run)
   else if (d.kill) { line('■ zastavuji: ' + S.procs[d.kill], 'w'); api.kill(+d.kill).catch(err => line('✗ ' + err, 'e')) }

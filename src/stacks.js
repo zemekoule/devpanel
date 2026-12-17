@@ -48,11 +48,12 @@ export const STACKS = [{
   url: t => `https://${t}.localhost`,
   admin: (t, env) => `https://${t}.localhost/${env.PS_FOLDER_ADMIN || 'admin'}`,
 
-  // v = takes a version (PS=), inst = also an agent instance, term = interactive, opens in Terminal.
+  // v = takes a version (PS=), inst = also an agent instance, term = interactive, opens in Terminal,
+  // all = works on the whole stack, so it never runs together with another operation.
   commands: [
     { g: 'Běh', m: 'up', t: 'Spustit verzi', d: 'Nahodí sdílené služby, MariaDB a verzi.', v: 1 },
     { g: 'Běh', m: 'down', t: 'Zastavit verzi', d: 'Data zůstanou.', v: 1 },
-    { g: 'Běh', m: 'down-all', t: 'Zastavit vše', d: 'Všechny verze + infra. Instance agentů nechá běžet.' },
+    { g: 'Běh', m: 'down-all', t: 'Zastavit vše', d: 'Všechny verze + infra. Instance agentů nechá běžet.', all: 1 },
     { g: 'Běh', m: 'build', t: 'Přestavět image', d: 'Po úpravě Dockerfile.', v: 1 },
     { g: 'Běh', m: 'status', t: 'Stav (make status)', d: 'Výpis stavu, jak ho znáš z terminálu.' },
     { g: 'Běh', m: 'drop', t: 'Smazat verzi', d: 'Schéma, src/ i image. Primární verzi odmítne.', v: 1, danger: 'Nevratně smaže schéma, src/ i image' },
@@ -79,7 +80,7 @@ export const STACKS = [{
     { g: 'Nástroje', m: 'php', t: 'PHP CLI', d: 'Např. ARGS="bin/console cache:clear".', v: 1, inst: 1, term: 1, args: 'bin/console ' },
     { g: 'Nástroje', m: 'mysql', t: 'MariaDB konzole', d: 'root / asdf.', term: 1 },
     { g: 'Nástroje', m: 'certs', t: 'HTTPS certifikáty', d: 'mkcert pro domény všech verzí.' },
-    { g: 'Nástroje', m: 'shared', t: 'Spustit sdílené služby', d: 'Traefik, Adminer, Mailpit.' },
-    { g: 'Nástroje', m: 'shared-down', t: 'Shodit sdílené služby', d: 'Traefik, Adminer, Mailpit — i pro wp-docker.', danger: 'Odstřihne i běžící wp-docker' },
+    { g: 'Nástroje', m: 'shared', t: 'Spustit sdílené služby', d: 'Traefik, Adminer, Mailpit.', all: 1 },
+    { g: 'Nástroje', m: 'shared-down', t: 'Shodit sdílené služby', d: 'Traefik, Adminer, Mailpit — i pro wp-docker.', all: 1, danger: 'Odstřihne i běžící wp-docker' },
   ],
 }]
