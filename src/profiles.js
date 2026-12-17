@@ -71,6 +71,9 @@ function problems(tab) {
         const v = r?.[c.k], at = { tab, sec: s, id: `${s}.${fi}`, i, k: c.k }
         if (c.type === 'zone' && !zones.map(String).includes(String(v ?? ''))) out.push({ ...at, msg: v ? `zóna „${v}“ není mezi zónami` : 'země nemá zónu' })
         if (c.type === 'iso' && !COUNTRIES.some(x => x.id === v)) out.push({ ...at, msg: v ? `${v} není kód země` : 'chybí země' })
+        // A country belongs to one zone, so it is declared once; customer addresses may share a country.
+        else if (c.type === 'iso' && f.path.join() === 'locations,countries' && seen.has(v)) out.push({ ...at, msg: `země ${v} už v seznamu je` })
+        if (c.type === 'iso') seen.add(v)
         if (c.type !== 'carrier') return
         const id = typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''
         if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
@@ -383,9 +386,12 @@ export async function onProfilesClick(b) {
         if (P.tab !== tab) { ctx.line('✗ Mezitím ses přepnul na jiné nastavení — výběr jsem nepoužil.', 'e'); return }
         const doc = field(f).doc, at = [...f.path, Number(i)], had = doc.hasIn([...at, k])
         setValue(doc, [...at, k], convert(c, value))
-        // A key the new row did not have yet goes to its column's place, not to the end of the row.
-        const pos = key => { const n = f.cols.findIndex(x => x.k === String(key?.value ?? key)); return n < 0 ? f.cols.length : n }
-        if (!had) doc.getIn(at, true).items.sort((a, b) => pos(a.key) - pos(b.key))
+        // A key the row did not have yet goes before the first known column that follows it; other keys keep their order.
+        if (!had) {
+          const items = doc.getIn(at, true).items, pos = key => f.cols.findIndex(x => x.k === String(key?.value ?? key))
+          const added = items.pop(), to = items.findIndex(it => pos(it.key) > pos(k))
+          items.splice(to < 0 ? items.length : to, 0, added)
+        }
         touch()
         refreshLight()
         ctx.render()
