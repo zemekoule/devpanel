@@ -326,7 +326,10 @@ export async function onProfilesClick(b) {
   if (d.pren) {
     const [id, i] = d.pren.split(':'), f = fieldById(id), from = String(field(f).value?.[i] ?? '')
     const zone = f.path.join() === ZONES.join()
+    const tab = P.tab
     renameBox(zone ? `Přejmenovat zónu „${from}“` : `Upravit „${from}“`, zone ? 'Země v této zóně se přeřadí na nový název.' : '', from, to => {
+      // The dialog belongs to the profile it was opened over.
+      if (P.tab !== tab) return 'Mezitím ses přepnul na jiné nastavení — zavři okno a začni znovu.'
       const err = rename(f, Number(i), from, to)
       if (!err) { refreshLight(); ctx.render() }
       return err
@@ -450,7 +453,14 @@ async function sameOnDisk(target) {
 
 // Saves every changed file (base and overrides). The files depend on each other (zones in base, countries in an override),
 // so nothing is written unless every loaded file is still what the editor shows. Returns whether everything is on disk now.
+// One save at a time: an older one could otherwise write its snapshot over a newer one.
+let saving = false
 async function save() {
+  if (saving) { ctx.line('✗ Ukládání už běží — počkej, až doběhne.', 'e'); return false }
+  saving = true
+  try { return await saveAll() } finally { saving = false }
+}
+async function saveAll() {
   if (P.invalid.size) return false
   await loadVersions()
   for (const f of Object.values(P.files).filter(f => f.dirty || activeTabs().some(t => P.files[t] === f))) {
@@ -470,7 +480,7 @@ async function save() {
   for (const { f, text, rev } of out) {
     // Checked once more right before the write: an editor could have saved the file while the others were read or written.
     const disk = await readOrNull(f.path).catch(err => ({ err }))
-    if (disk !== f.original) { ctx.line(`✗ ${f.path} se právě změnil mimo panel (nebo nejde přečíst) — tenhle soubor jsem neuložil.`, 'e'); ok = false; continue }
+    if (disk !== f.original) { ctx.line(`✗ ${f.path} se právě změnil mimo panel (nebo nejde přečíst) — ten ani další soubory jsem neuložil.`, 'e'); return false }
     try {
       await ctx.api.writeText(f.path, text)
       f.original = text
@@ -478,7 +488,7 @@ async function save() {
       f.dirty = f.rev !== rev
       ctx.line(`✓ uloženo: ${f.path}`, 'g')
       if (f.dirty) ok = false
-    } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e'); ok = false }
+    } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err} — ostatní soubory už jsem neukládal.`, 'e'); return false }
   }
   return ok
 }
