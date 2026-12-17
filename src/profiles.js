@@ -58,7 +58,7 @@ function valueFor(tab, path) {
 // Rows configure cannot carry out as meant: a country in an undeclared zone, a carrier without a number or listed twice
 // (configure pairs carriers by packeta_id, so a second row adds nothing).
 function problems(tab) {
-  if (P.files.base?.error || P.files[tab]?.error) return []
+  if (!P.files.base?.doc || !P.files[tab]?.doc || P.files.base.error || P.files[tab].error) return []
   const out = []
   const zones = valueFor(tab, ZONES) ?? []
   cfg().sections.forEach((sec, s) => sec.fields.forEach((f, fi) => {
@@ -239,8 +239,9 @@ export function syncProfileControls() {
     sel.dataset.sig = sig
   }
   if (want) { sel.value = want; P.target = want }
-  sel.onchange = () => { P.target = sel.value }
-  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = bad || !want
+  sel.onchange = () => { P.target = sel.value; syncProfileControls() }
+  // Configure runs one version: only its own profile counts, plus everything a save before the run would write.
+  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = !want || P.invalid.size > 0 || (d && blocking.length > 0) || problems(want).length > 0
 }
 function refreshLight() {
   // The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
@@ -446,8 +447,18 @@ async function sameOnDisk(target) {
 async function save() {
   if (P.invalid.size) return false
   await loadVersions()
-  const p = allProblems()[0]
-  if (p) { ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e'); return false }
+  // The check runs against what is on disk: an override changed outside the panel is read again first.
+  for (const [t, f] of Object.entries(P.files)) {
+    if (f.dirty) continue
+    const disk = await readOrNull(f.path).catch(() => f.original)
+    if (disk !== f.original) await load(t)
+  }
+  const blocked = () => {
+    const p = allProblems()[0]
+    if (p) ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e')
+    return !!p
+  }
+  if (blocked()) return false
   let ok = true
   for (const f of Object.values(P.files).filter(x => x.dirty)) {
     let disk
@@ -457,6 +468,8 @@ async function save() {
       ok = false
       continue
     }
+    // Checked again with nothing awaited before the write: an edit made during the reads could have broken it.
+    if (P.invalid.size || blocked()) return false
     const text = f.doc.toString(YAML_OPTS), rev = f.rev
     try {
       await ctx.api.writeText(f.path, text)
