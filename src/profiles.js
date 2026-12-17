@@ -375,10 +375,11 @@ export async function onProfilesClick(b) {
   }
   if (d.ppick) {
     const [id, i, k] = d.ppick.split(':'), f = fieldById(id), c = f.cols.find(x => x.k === k)
-    const carrier = c.type === 'carrier'
+    const carrier = c.type === 'carrier', tab = P.tab
     // Without a lookup the pickup points (zpoint) stay available: they are not tied to a country.
     pickBox(carrier ? 'Vyber dopravce Zásilkovny' : 'Vyber zemi', carrier ? () => carrierList() ?? [ZPOINT] : () => COUNTRIES,
       carrier ? q => (/^\d+$/.test(q) ? q : null) : () => null, carrier ? carrierNote : () => '', value => {
+        if (P.tab !== tab) { ctx.line('✗ Mezitím ses přepnul na jiné nastavení — výběr jsem nepoužil.', 'e'); return }
         setValue(field(f).doc, [...f.path, Number(i), k], convert(c, value))
         touch()
         refreshLight()
@@ -587,8 +588,11 @@ function updateCarrierUI() {
   const note = document.getElementById('cnote')
   if (note) note.innerHTML = carrierNoteHtml()
   for (const b of document.querySelectorAll('.pick[data-ppick$=":packeta_id"]')) b.innerHTML = pickLabel('carrier', b.dataset.val)
-  document.querySelector('.ov')?._draw?.()
+  // An open picker follows a finished lookup; a status refresh with nothing new must not reset its scroll.
+  const sig = `${carrierKey()}|${P.carriersBusy}|${P.carriersFailed}|${carrierList()?.length}`
+  if (sig !== pickerSig) { pickerSig = sig; document.querySelector('.ov')?._draw?.() }
 }
+let pickerSig = ''
 
 // The carrier list, or null when any country could not be listed (a partial list would hide its carriers).
 // A country that came back without carriers does not fail the list, but the editor offers to load it again.
