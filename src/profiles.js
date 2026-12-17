@@ -99,7 +99,7 @@ export function profilesView() {
   // Leaving the view drops what was typed but invalid (it never reached the document); say so instead of hiding it.
   if (P.invalid.size) { P.invalid.clear(); ctx.line('⚠ Neplatné hodnoty z formuláře profilů jsem zahodil, pole ukazují poslední platnou hodnotu.', 'w') }
   const tabs = ['base', ...S.versions.map(v => v.tag)]
-  let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')}</div>
+  let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" role="group" aria-label="Které nastavení upravuješ">${tabs.map(t => `<button type="button" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')}</div>
    <p class="help">${P.tab === 'base' ? `Nastavení pro všechny verze (<code>${esc(cfg().dir)}/${esc(cfg().base)}</code>). Jednotlivé verze ho můžou přepsat.`
      : `Odchylky jen pro ${esc(P.tab)} (<code>${esc(cfg().dir)}/${esc(fileLabel(P.tab))}</code>). Co tu nepřepíšeš, bere se z nastavení pro všechny verze.`}</p></div>`
   const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
@@ -172,6 +172,8 @@ export function afterRender() {
 export function syncProfileControls() {
   const st = document.getElementById('pstate')
   if (!st) return
+  // Running versions change with status refreshes; the carrier suggestions follow without a rebuild.
+  if (document.getElementById('cnote')) { ensureCarriers(); updateCarrierUI() }
   const d = dirty(), bad = P.invalid.size > 0
   st.className = bad || d ? 'dirty' : 'clean'
   st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Vše uloženo'
@@ -393,6 +395,8 @@ function ensureCarriers() {
   }).finally(() => {
     P.carriersBusy = false
     updateCarrierUI()
+    // The profile or the running versions may have changed meanwhile: look up for what is shown now.
+    if (ctx.S.view === 'profiles' && cfg().sections[P.sec].fields.some(f => f.carriers)) ensureCarriers()
   })
 }
 function carrierSource() {
