@@ -164,6 +164,10 @@ export function syncProfileControls() {
   st.className = bad || d ? 'dirty' : 'clean'
   st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny — Nanečisto i Aplikovat je nejdřív uloží' : 'Uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
+  for (const tb of document.querySelectorAll('[data-pt]')) {
+    const t = tb.dataset.pt
+    tb.textContent = (t === 'base' ? 'Společný (base.yml)' : t + '.yml') + (P.files[t]?.dirty ? ' ●' : '')
+  }
   const sel = document.getElementById('ptarget')
   const running = ctx.S.versions.filter(v => ctx.S.cont[v.tag] === 'running').map(v => v.tag)
   // The chosen target lives in the editor state: a rebuilt form must not silently switch a destructive apply to another version.
@@ -261,7 +265,9 @@ export async function onProfilesClick(b) {
       // Checked again on confirm: the files could change while the dialog was open.
       async () => {
         if (dirty() || P.invalid.size) { ctx.line('✗ Profil má neuložené změny — aplikaci jsem nespustil.', 'e'); return }
-        if (await sameOnDisk(t)) ctx.run(cfg().apply(t), t)
+        if (!(await sameOnDisk(t))) return
+        if (ctx.S.cont[t] !== 'running') { ctx.line(`✗ ${t} mezitím přestala běžet — aplikaci jsem nespustil.`, 'e'); return }
+        ctx.run(cfg().apply(t), t)
       })
     return false
   }
