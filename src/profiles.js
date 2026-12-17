@@ -185,7 +185,8 @@ function fieldView(f, id) {
   return `<div class="pfield">${head}${body}</div>`
 }
 const carrierNoteHtml = () => esc(carrierNote()) + ((P.carriersFailed === carrierKey() || (carrierList() && P.carriersEmpty.length)) && !P.carriersBusy ? ' <button class="add" type="button" data-pcarriers>Načíst znovu</button>' : '')
-const carrierName = id => carrierList()?.find(x => x.id === String(id ?? ''))?.name ?? ''
+const ZPOINT = { id: 'zpoint', name: 'Zásilkovna výdejní místa (všechny země)' }
+const carrierName = id => (carrierList() ?? [ZPOINT]).find(x => x.id === String(id ?? ''))?.name ?? ''
 function carrierNote() {
   if (P.carriersBusy) return 'Načítám seznam dopravců Zásilkovny z běžící verze…'
   if (carrierList()) return `Dopravce vyber ze seznamu dopravců Zásilkovny pro země z profilu (načteno z ${P.carriersFrom}), nebo zadej jeho číslo.` +
@@ -214,10 +215,11 @@ function pickLabel(type, v) {
 }
 // Search ignores case and diacritics: "madarsko" finds Maďarsko.
 const fold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+// items and note are functions: a carrier lookup that finishes while the picker is open refreshes it.
 function pickBox(title, items, free, note, ok) {
   const ov = document.createElement('div')
   ov.className = 'ov'
-  ov.innerHTML = `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><input id="pkq" placeholder="${esc(title)} – hledej podle názvu nebo kódu" autocomplete="off"><ul id="pkl" role="listbox"></ul><footer>${note ? `${esc(note)}<br>` : ''}↑↓ vybrat · Enter potvrdit · Esc zavřít</footer></div>`
+  ov.innerHTML = `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><input id="pkq" placeholder="${esc(title)} – hledej podle názvu nebo kódu" autocomplete="off"><ul id="pkl" role="listbox"></ul><footer><span id="pkn"></span>↑↓ vybrat · Enter potvrdit · Esc zavřít</footer></div>`
   document.body.appendChild(ov)
   const qi = ov.querySelector('#pkq'), ul = ov.querySelector('#pkl')
   let sel = 0, cur = []
@@ -225,7 +227,9 @@ function pickBox(title, items, free, note, ok) {
     const q = qi.value.trim(), f = fold(q), own = free(q)
     // An exact code goes first ("hu" is Maďarsko, not Bhútán), then names that start with the query.
     const rank = x => (fold(x.id) === f ? 0 : fold(x.name).startsWith(f) ? 1 : 2)
-    cur = items.filter(x => fold(`${x.id} ${x.name}`).includes(f)).sort((a, b) => rank(a) - rank(b))
+    const n = note()
+    ov.querySelector('#pkn').innerHTML = n ? `${esc(n)}<br>` : ''
+    cur = items().filter(x => fold(`${x.id} ${x.name}`).includes(f)).sort((a, b) => rank(a) - rank(b))
     if (own !== null && !cur.some(x => x.id === own)) cur.unshift({ id: own, name: 'použít zadané číslo' })
     sel = Math.min(sel, Math.max(cur.length - 1, 0))
     ul.innerHTML = cur.map((x, n) => `<li role="option" data-i="${n}" aria-selected="${n === sel}">${esc(x.name)}<code>${esc(x.id)}</code></li>`).join('') || '<li>Nic nenalezeno</li>'
@@ -241,6 +245,7 @@ function pickBox(title, items, free, note, ok) {
     else if (e.key === 'Enter') pick(sel)
   }
   ov.onclick = e => { const li = e.target.closest('li[data-i]'); if (li) pick(+li.dataset.i); else if (e.target === ov) close() }
+  ov._draw = draw
   draw()
   qi.focus()
 }
@@ -371,8 +376,9 @@ export async function onProfilesClick(b) {
   if (d.ppick) {
     const [id, i, k] = d.ppick.split(':'), f = fieldById(id), c = f.cols.find(x => x.k === k)
     const carrier = c.type === 'carrier'
-    pickBox(carrier ? 'Vyber dopravce Zásilkovny' : 'Vyber zemi', carrier ? carrierList() ?? [] : COUNTRIES,
-      carrier ? q => (/^\d+$/.test(q) ? q : null) : () => null, carrier ? carrierNote() : '', value => {
+    // Without a lookup the pickup points (zpoint) stay available: they are not tied to a country.
+    pickBox(carrier ? 'Vyber dopravce Zásilkovny' : 'Vyber zemi', carrier ? () => carrierList() ?? [ZPOINT] : () => COUNTRIES,
+      carrier ? q => (/^\d+$/.test(q) ? q : null) : () => null, carrier ? carrierNote : () => '', value => {
         setValue(field(f).doc, [...f.path, Number(i), k], convert(c, value))
         touch()
         refreshLight()
@@ -581,13 +587,14 @@ function updateCarrierUI() {
   const note = document.getElementById('cnote')
   if (note) note.innerHTML = carrierNoteHtml()
   for (const b of document.querySelectorAll('.pick[data-ppick$=":packeta_id"]')) b.innerHTML = pickLabel('carrier', b.dataset.val)
+  document.querySelector('.ov')?._draw?.()
 }
 
 // The carrier list, or null when any country could not be listed (a partial list would hide its carriers).
 // A country that came back without carriers does not fail the list, but the editor offers to load it again.
 async function loadCarriers(tag, countries, root) {
   let ok = true
-  const found = new Map([['zpoint', 'Zásilkovna výdejní místa (všechny země)']]), empty = []
+  const found = new Map([[ZPOINT.id, ZPOINT.name]]), empty = []
   for (const cc of countries) {
     ctx.line(`$ ${cfg().carriers(tag, cc)}`, 'p')
     const r = await ctx.api.exec(cfg().carriers(tag, cc), root, 90).catch(err => ({ out: String(err), code: -1 }))
