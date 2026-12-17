@@ -21,6 +21,7 @@ if (inApp) {
 // In the app the calls go to Rust, in the browser (UI development) to sample data.
 export const api = inApp ? {
   readText: path => invoke('read_text', { path }),
+  writeText: (path, content) => invoke('write_text', { path, content }),
   listDir: path => invoke('list_dir', { path }),
   exists: path => invoke('exists', { path }),
   resolve: path => invoke('resolve', { path }),

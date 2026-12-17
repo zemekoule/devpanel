@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -71,6 +72,34 @@ struct Procs(Mutex<HashMap<u32, Proc>>);
 #[tauri::command]
 fn read_text(path: String) -> Result<String, String> {
     std::fs::read_to_string(expand(&path)).map_err(|e| e.to_string())
+}
+
+// Through a temporary file and rename, so a crash never leaves a half-written profile behind.
+#[tauri::command]
+fn write_text(path: String, content: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(expand(&path));
+    let name = path.file_name().ok_or("chybí název souboru")?.to_string_lossy().into_owned();
+    // Unique and created exclusively (never an existing file or a symlink), so nothing else gets truncated.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{name}.{}.{nanos}.devpanel-tmp", std::process::id()));
+    // Private while being written; then the old file's permissions (a new file gets the usual 0644).
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        let perms = std::fs::metadata(&path).map(|m| m.permissions()).unwrap_or_else(|_| std::fs::Permissions::from_mode(0o644));
+        std::fs::set_permissions(&tmp, perms)
+    };
+    if let Err(e) = write() {
+        // AlreadyExists means the file is not ours: leave it alone.
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(e.to_string());
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 #[tauri::command]
@@ -409,7 +438,7 @@ fn main() {
             Ok(())
         })
         .manage(Procs::default())
-        .invoke_handler(tauri::generate_handler![read_text, list_dir, exists, resolve, exec, spawn, kill, list_procs, open_url, open_terminal])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, list_dir, exists, resolve, exec, spawn, kill, list_procs, open_url, open_terminal])
         .build(tauri::generate_context!())
         .expect("error while building the app");
 

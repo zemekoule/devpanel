@@ -16,6 +16,36 @@ const files = {
   [`${ROOT}/src/ps91/config/defines_custom.inc.php`]: defines(true, true),
   [`${ROOT}/src/ps82/config/defines_custom.inc.php`]: defines(true, false),
   [`${ROOT}/src/ps178/config/defines_custom.inc.php`]: defines(null, false),
+  [`${ROOT}/tools/profiles/base.yml`]: `# Sdílený profil (ukázka)
+cod_payments:
+  - ps_cashondelivery
+
+locations:
+  zones:
+    - "Česká republika"
+    - "Slovensko"
+  countries:
+    - { iso: CZ, zone: "Česká republika" }
+    - { iso: SK, zone: "Slovensko" }
+
+# Aditivní dle packeta_id.
+carriers:
+  - { name: "Zásilkovna – výdejní místa", packeta_id: zpoint }
+  - { name: "Zásilkovna – doručení domů", packeta_id: 106 }
+
+products:
+  - { name: "Test lehký", price: 290, weight: 0.5 }
+  - { name: "Test bez váhy", price: 590 }
+
+customer:
+  email: "fe-test@example.com"
+  password: "packeta123"
+  firstname: "Milan"
+  lastname: "Zásilka"
+  addresses:
+    - { alias: "Domů CZ", address1: "Václavské náměstí 1", city: "Praha", postcode: "110 00", country: CZ, phone: "+420555000111" }
+`,
+  [`${ROOT}/tools/profiles/ps82.yml`]: '# Odchylky pro ps82 — override nad base.yml.\n',
 }
 const running = new Set(['ps91', 'ps82', 'dev_traefik', 'adminer', 'mailpit', 'dev_db', 'ps91foo'])
 const dirs = { [`${ROOT}/instances`]: ['ps91foo'] }
@@ -37,7 +67,9 @@ export const mock = {
   },
   async exists(path) { return norm(path) + '' in files || !!dirs[norm(path)] },
   async resolve(path) { return norm(path) },
-  async exec() {
+  async exec(script) {
+    if (script.startsWith('git rev-parse')) return { out: `${ROOT}/.git\n`, code: 0 }
+    if (script.startsWith('make carriers')) return { out: 'Zásilkovna dopravci pro CZ: 2\n  - [106] CZ Zásilkovna domů HD (CZ)\n  - [13] CZ Česká pošta (CZ)\n', code: 0 }
     const ps = ['ps91', 'ps82', 'ps178', 'dev_traefik', 'adminer', 'mailpit', 'dev_db', 'ps91foo']
       .map(n => `${n}\t${running.has(n) ? 'running' : 'exited'}`).join('\n')
     return { out: `${ps}\n__PORT__\n0.0.0.0:80\n__PORT443__\n0.0.0.0:443\n__NET__\ndev_shared \n`, code: 0 }
@@ -58,6 +90,7 @@ export const mock = {
     setTimeout(tick, 200)
     return id
   },
+  async writeText(path, content) { files[norm(path)] = content },
   async kill() {},
   attach() {},
   async listProcs() { return [] },
