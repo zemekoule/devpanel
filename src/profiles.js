@@ -19,7 +19,7 @@ async function readOrNull(path) {
   return ctx.api.readText(path)
 }
 async function load(tab) {
-  const path = fileOf(tab)
+  const path = fileOf(tab), files = P.files
   const f = { path, original: null, doc: null, dirty: false, rev: 0, error: '' }
   try {
     f.original = await readOrNull(path)
@@ -27,7 +27,8 @@ async function load(tab) {
     if (f.doc.errors.length) f.error = `${path} není platný YAML: ${f.doc.errors[0].message}`
     else f.error = shapeError(f.doc, path)
   } catch (err) { f.error = `${path} nejde přečíst: ${err}` }
-  P.files[tab] = f
+  // Two loads of one file can overlap (a tab click during a background load): the first one stays, it may be edited already.
+  if (!files[tab]) files[tab] = f
 }
 
 // Loads what the current tab needs; call before rendering the view.
@@ -79,8 +80,8 @@ function problems(tab) {
   }))
   return out
 }
-// Only versions the stack still has: a removed one has no tab where its problem could be fixed.
-const activeTabs = () => ['base', ...ctx.S.versions.map(v => v.tag)].filter(t => P.files[t])
+// A version removed from the stack still counts while it has unsaved edits: they would be written.
+const activeTabs = () => Object.keys(P.files).filter(t => t === 'base' || ctx.S.versions.some(v => v.tag === t) || P.files[t].dirty)
 const allProblems = () => activeTabs().flatMap(problems)
 const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
 function scalar(doc, v) {
@@ -123,7 +124,7 @@ function setValue(doc, path, v) {
   const n = doc.getIn(path, true)
   if (!isScalar(n)) return doc.setIn(path, scalar(doc, v))
   n.value = v
-  if (n.type === Scalar.PLAIN && typeof v === 'string' && !/^[A-Za-z_][\w.-]*$/.test(v)) n.type = Scalar.QUOTE_DOUBLE
+  if ((!n.type || n.type === Scalar.PLAIN) && typeof v === 'string' && !/^[A-Za-z_][\w.-]*$/.test(v)) n.type = Scalar.QUOTE_DOUBLE
 }
 function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 
@@ -193,7 +194,7 @@ function cell(c, v, key, dis, zones) {
   if (c.type === 'bool') return `<input type="checkbox" data-c="${key}" ${v ? 'checked' : ''} ${dis} aria-label="${esc(c.label)}">`
   if (c.type === 'zone') {
     const opts = zones.includes(v) || !v ? zones : [v, ...zones]
-    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${v ? '' : '<option value="" selected>— vyber —</option>'}${opts.map(z => `<option ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
+    return `<select data-c="${key}" ${dis} aria-label="${esc(c.label)}">${v ? '' : '<option value="" selected>— vyber —</option>'}${opts.map(z => `<option value="${esc(z)}" ${z === v ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select>`
   }
   // A free input with suggestions: any carrier number can be typed, the list only helps, and the name shows beside it.
   if (c.type === 'carrier') return `<div class="carrier"><input data-c="${key}" value="${esc(v ?? '')}" list="carrier-list" placeholder="vyber nebo napiš číslo" ${dis} aria-label="${esc(c.label)}"><span class="cname">${esc(carrierName(v))}</span></div>`
@@ -415,7 +416,7 @@ function rename(f, i, from, to) {
       const rows = field(tf).value ?? []
       if (!rows.some(r => String(r?.[c.k]) === from)) continue
       // Countries inherited from base become this version's own, as with „Upravit jen pro…“; base stays untouched.
-      if (!doc.hasIn(tf.path)) doc.setIn(tf.path, list(doc, rows))
+      if (!doc.hasIn(tf.path)) doc.setIn(tf.path, P.files.base.doc.getIn(tf.path, true).clone())
       for (const [ri, r] of rows.entries()) if (String(r?.[c.k]) === from) setValue(doc, [...tf.path, ri, c.k], to)
     }
   }
