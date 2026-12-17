@@ -39,6 +39,7 @@ export async function prepareProfiles() {
 }
 
 /* values */
+const ZONES = ['locations', 'zones']
 const toJS = node => (node && typeof node.toJSON === 'function' ? node.toJSON() : node)
 function field(f) {
   const base = P.files.base.doc, over = P.tab === 'base' ? null : P.files[P.tab].doc
@@ -46,6 +47,39 @@ function field(f) {
   const src = over && own ? over : base
   return { own, value: toJS(src.getIn(f.path)), doc: P.tab === 'base' ? base : over }
 }
+// What configure sees for a version: its override where it has one, base elsewhere.
+function valueFor(tab, path) {
+  const over = tab === 'base' ? null : P.files[tab].doc
+  return toJS((over?.hasIn(path) ? over : P.files.base.doc).getIn(path))
+}
+
+// Rows configure cannot carry out as meant: a country in an undeclared zone, a carrier without a number or listed twice
+// (configure pairs carriers by packeta_id, so a second row adds nothing).
+function problems(tab) {
+  if (P.files.base?.error || P.files[tab]?.error) return []
+  const out = []
+  const zones = valueFor(tab, ZONES) ?? []
+  cfg().sections.forEach((sec, s) => sec.fields.forEach((f, fi) => {
+    if (f.type !== 'table') return
+    const rows = valueFor(tab, f.path) ?? []
+    for (const c of f.cols) {
+      const seen = new Set()
+      rows.forEach((r, i) => {
+        const v = r?.[c.k], at = { tab, sec: s, id: `${s}.${fi}`, i, k: c.k }
+        if (c.type === 'zone' && v !== undefined && !zones.includes(v)) out.push({ ...at, msg: `zóna „${v}“ není mezi zónami` })
+        if (c.type !== 'carrier') return
+        const id = String(v ?? '').trim()
+        if (!id) out.push({ ...at, msg: 'chybí dopravce Zásilkovny' })
+        else if (seen.has(id)) out.push({ ...at, msg: `dopravce ${id} už v seznamu je` })
+        seen.add(id)
+      })
+    }
+  }))
+  return out
+}
+// Saving writes every changed file and the shown one must make sense too.
+const saveProblems = () => [...new Set(['base', P.tab, ...Object.keys(P.files).filter(t => P.files[t].dirty)])].flatMap(problems)
+const problemLine = p => `${scopeLabel(p.tab)} › ${cfg().sections[p.sec].title}, řádek ${p.i + 1}: ${p.msg}`
 function scalar(doc, v) {
   const n = doc.createNode(v)
   // Matches the hand-written files: plain only for simple identifiers, everything else double-quoted.
@@ -133,13 +167,13 @@ function fieldView(f, id) {
   let body = ''
   if (f.type === 'text') body = `<input class="pin" data-f="${id}" value="${esc(value ?? '')}" ${dis} aria-label="${esc(f.label)}">`
   if (f.type === 'chips') {
-    body = `<div class="chips">${(value ?? []).map((c, i) => `<span class="chip">${esc(c)}${ro ? '' : `<button type="button" aria-label="Odebrat ${esc(c)}" data-pdel="${id}:${i}">×</button>`}</span>`).join('')}${ro ? '' : `<input data-padd="${id}" placeholder="${esc(f.placeholder || '+ přidat, Enter')}">`}</div>`
+    body = `<div class="chips">${(value ?? []).map((c, i) => `<span class="chip">${ro ? esc(c) : `<button type="button" class="cl" title="Přejmenovat" data-pren="${id}:${i}">${esc(c)}</button><button type="button" aria-label="Odebrat ${esc(c)}" data-pdel="${id}:${i}">×</button>`}</span>`).join('')}${ro ? '' : `<input data-padd="${id}" placeholder="${esc(f.placeholder || '+ přidat, Enter')}">`}</div>`
   }
   if (f.type === 'table') {
-    const zones = toJS(field({ path: ['locations', 'zones'] }).value) ?? []
+    const zones = toJS(field({ path: ZONES }).value) ?? []
     body = `<div class="scroll"><table class="tb"><thead><tr>${f.cols.map(c => `<th${c.w ? ` style="width:${c.w}px"` : ''}>${esc(c.label)}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>` +
       (value ?? []).map((r, i) => `<tr>${f.cols.map(c => `<td>${cell(c, r?.[c.k], `${id}:${i}:${c.k}`, dis, zones)}</td>`).join('')}<td>${ro ? '' : `<button class="rowdel" type="button" aria-label="Odebrat řádek" data-pdel="${id}:${i}">×</button>`}</td></tr>`).join('') +
-      `</tbody></table></div>${ro ? '' : `<button class="add" type="button" data-prow="${id}">+ Přidat řádek</button>`}` +
+      `</tbody></table></div><ul class="perr" data-perr="${id}"></ul>${ro ? '' : `<button class="add" type="button" data-prow="${id}">+ Přidat řádek</button>`}` +
       (f.carriers ? `<p class="help" id="cnote">${carrierNoteHtml()}</p>` : '')
   }
   return `<div class="pfield">${head}${body}</div>`
@@ -174,12 +208,21 @@ export function syncProfileControls() {
   if (!st) return
   // Running versions change with status refreshes; the carrier suggestions follow without a rebuild.
   if (document.getElementById('cnote')) { ensureCarriers(); updateCarrierUI() }
-  const d = dirty(), bad = P.invalid.size > 0
+  const shown = problems(P.tab), blocking = saveProblems()
+  for (const el of document.querySelectorAll('[data-c]')) {
+    const [id, i, k] = el.dataset.c.split(':')
+    const p = shown.find(x => x.id === id && x.i === Number(i) && x.k === k)
+    el.classList.toggle('bad', P.invalid.has(el.dataset.c) || !!p)
+    el.title = p ? p.msg : ''
+  }
+  for (const ul of document.querySelectorAll('[data-perr]')) ul.innerHTML = shown.filter(p => p.id === ul.dataset.perr).map(p => `<li>Řádek ${p.i + 1}: ${esc(p.msg)}</li>`).join('')
+  for (const b of document.querySelectorAll('[data-psec]')) b.classList.toggle('bad', shown.some(p => p.sec === Number(b.dataset.psec)))
+  const d = dirty(), bad = P.invalid.size > 0 || blocking.length > 0
   st.className = bad || d ? 'dirty' : 'clean'
-  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Vše uloženo'
+  st.textContent = P.invalid.size ? '● Oprav zvýrazněná pole' : blocking.length ? `● Oprav: ${problemLine(blocking[0])}` : d ? '● Neuložené změny' : 'Vše uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
   // Without edits the same button reloads the files, e.g. after they changed outside the panel.
-  document.querySelector('[data-pdiscard]').textContent = d || bad ? 'Zahodit změny' : 'Načíst znovu'
+  document.querySelector('[data-pdiscard]').textContent = d || P.invalid.size ? 'Zahodit změny' : 'Načíst znovu'
   for (const tb of document.querySelectorAll('[data-pt]')) {
     const t = tb.dataset.pt
     tb.textContent = scopeLabel(t) + (P.files[t]?.dirty ? ' ●' : '')
@@ -261,7 +304,8 @@ export async function onProfilesClick(b) {
   if (d.prow) {
     const f = fieldById(d.prow), { doc } = field(f)
     const seq = doc.getIn(f.path)
-    const first = { number: 0, zone: (toJS(field({ path: ['locations', 'zones'] }).value) ?? [''])[0], carrier: carrierList()?.[0]?.id ?? '' }
+    // The carrier stays empty (and marked) until picked: a prefilled one would easily be a duplicate.
+    const first = { number: 0, zone: (toJS(field({ path: ZONES }).value) ?? [''])[0], carrier: '' }
     const blank = Object.fromEntries(f.cols.filter(c => !c.optional && c.type !== 'bool').map(c => [c.k, c.type in first ? first[c.type] : 'nový']))
     if (seq?.add) seq.add(row(doc, blank))
     else doc.setIn(f.path, list(doc, [blank]))
@@ -275,6 +319,16 @@ export async function onProfilesClick(b) {
     refreshLight()
     return true
   }
+  if (d.pren) {
+    const [id, i] = d.pren.split(':'), f = fieldById(id), from = String(field(f).value?.[i] ?? '')
+    const zone = f.path.join() === ZONES.join()
+    renameBox(zone ? `Přejmenovat zónu „${from}“` : `Upravit „${from}“`, zone ? 'Země v této zóně se přeřadí na nový název.' : '', from, to => {
+      const err = rename(f, Number(i), from, to)
+      if (!err) { refreshLight(); ctx.render() }
+      return err
+    })
+    return false
+  }
   if (d.psave !== undefined) { await save(); return true }
   if (d.pdry !== undefined || d.papply !== undefined) {
     const t = document.getElementById('ptarget').value
@@ -284,7 +338,7 @@ export async function onProfilesClick(b) {
       syncProfileControls()
       if (!saved) { ctx.line('✗ Profil se nepodařilo uložit, configure jsem nespustil.', 'e'); return false }
     }
-    if (!(await sameOnDisk(t))) return false
+    if (!(await sameOnDisk(t)) || !fitsConfigure(t)) return false
     // Edits made during the save would not be on disk, and the target picked at the click must still run: else stop.
     if (dirty() || P.invalid.size) { ctx.line('✗ Během ukládání přibyly změny — configure jsem nespustil, ulož a spusť znovu.', 'e'); return false }
     if (ctx.S.cont[t] !== 'running') { ctx.line(`✗ ${t} mezitím přestala běžet — configure jsem nespustil.`, 'e'); return false }
@@ -293,7 +347,7 @@ export async function onProfilesClick(b) {
       // Checked again on confirm: the files could change while the dialog was open.
       async () => {
         if (dirty() || P.invalid.size) { ctx.line('✗ Profil má neuložené změny — aplikaci jsem nespustil.', 'e'); return }
-        if (!(await sameOnDisk(t))) return
+        if (!(await sameOnDisk(t)) || !fitsConfigure(t)) return
         if (ctx.S.cont[t] !== 'running') { ctx.line(`✗ ${t} mezitím přestala běžet — aplikaci jsem nespustil.`, 'e'); return }
         ctx.run(cfg().apply(t), t)
       })
@@ -336,6 +390,40 @@ export function onProfilesEnter(el) {
   return true
 }
 
+function fitsConfigure(t) {
+  const p = problems(t)[0]
+  if (p) ctx.line(`✗ Profil pro ${t} má chybu (${problemLine(p)}) — configure jsem nespustil.`, 'e')
+  return !p
+}
+
+// Renames a list value in place; a renamed zone takes its countries along, they point to it by name.
+function rename(f, i, from, to) {
+  if (!to || to === from) return ''
+  const { doc } = field(f)
+  if ((toJS(doc.getIn(f.path)) ?? []).includes(to)) return `„${to}“ už v seznamu je.`
+  setValue(doc, [...f.path, i], to)
+  if (f.path.join() === ZONES.join()) {
+    for (const sec of cfg().sections) for (const tf of sec.fields) for (const c of tf.cols ?? []) {
+      if (c.type !== 'zone') continue
+      for (const [ri, r] of (toJS(doc.getIn(tf.path)) ?? []).entries()) if (r?.[c.k] === from) setValue(doc, [...tf.path, ri, c.k], to)
+    }
+  }
+  touch()
+  return ''
+}
+function renameBox(title, note, value, ok) {
+  const ov = document.createElement('div')
+  ov.className = 'ov'
+  ov.innerHTML = `<div class="mod" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>${note ? `<p>${esc(note)}</p>` : ''}<input id="rnv" autocomplete="off" value="${esc(value)}"><p class="meta" id="rne"></p><div class="acts"><button class="btn" type="button" data-c>Zrušit</button><button class="btn pri" type="button" data-o>Přejmenovat</button></div></div>`
+  document.body.appendChild(ov)
+  const input = ov.querySelector('#rnv'), close = () => ov.remove()
+  const submit = () => { const err = ok(input.value.trim()); if (err) ov.querySelector('#rne').textContent = err; else close() }
+  input.focus()
+  input.select()
+  ov.onclick = e => { if (e.target === ov || e.target.closest('[data-c]')) close(); else if (e.target.closest('[data-o]')) submit() }
+  ov.onkeydown = e => { if (e.key === 'Escape') close(); else if (e.key === 'Enter') submit() }
+}
+
 // make configure reads the files on disk: they must still be what the editor shows, or the run would apply something unseen.
 async function sameOnDisk(target) {
   // The target's override counts even if its tab was never opened: configure merges it in.
@@ -356,6 +444,8 @@ async function sameOnDisk(target) {
 // Returns whether everything is on disk now.
 async function save() {
   if (P.invalid.size) return false
+  const p = saveProblems()[0]
+  if (p) { ctx.line(`✗ Profil má chybu (${problemLine(p)}) — neuložil jsem ho.`, 'e'); return false }
   let ok = true
   for (const f of Object.values(P.files).filter(x => x.dirty)) {
     let disk
