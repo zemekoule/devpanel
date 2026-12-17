@@ -1,0 +1,282 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
+
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::UpdaterExt;
+
+// A GUI app gets only the system PATH; Homebrew and Docker Desktop install elsewhere.
+const PATH_PREFIX: &str = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; ";
+
+fn expand(path: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()),
+        None => path.to_string(),
+    }
+}
+
+fn shell(script: &str, cwd: &str) -> Command {
+    let mut cmd = Command::new("/bin/zsh");
+    cmd.arg("-lc").arg(format!("{PATH_PREFIX}{script}")).current_dir(expand(cwd)).stdin(Stdio::null());
+    cmd
+}
+
+#[derive(Serialize)]
+struct Entry {
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Serialize)]
+struct Output {
+    out: String,
+    code: Option<i32>,
+}
+
+#[derive(Serialize, Clone)]
+struct ProcData {
+    id: u32,
+    data: String,
+}
+
+#[derive(Serialize, Clone)]
+struct ProcExit {
+    id: u32,
+    code: Option<i32>,
+}
+
+#[derive(Default)]
+struct Procs(Mutex<HashMap<u32, u32>>);
+
+#[tauri::command]
+fn read_text(path: String) -> Result<String, String> {
+    std::fs::read_to_string(expand(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_dir(path: String) -> Result<Vec<Entry>, String> {
+    let entries = std::fs::read_dir(expand(&path)).map_err(|e| e.to_string())?;
+    Ok(entries
+        .filter_map(|e| e.ok())
+        .map(|e| Entry { name: e.file_name().to_string_lossy().into_owned(), is_dir: e.path().is_dir() })
+        .collect())
+}
+
+#[tauri::command]
+fn exists(path: String) -> bool {
+    std::path::Path::new(&expand(&path)).exists()
+}
+
+#[tauri::command]
+fn resolve(path: String) -> Result<String, String> {
+    std::fs::canonicalize(expand(&path)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn exec(script: String, cwd: String) -> Result<Output, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = shell(&script, &cwd).output().map_err(|e| e.to_string())?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Ok(Output { out: text, code: out.status.code() })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn spawn(app: AppHandle, procs: State<Procs>, id: u32, script: String, cwd: String) -> Result<(), String> {
+    // Own process group, so stopping a command also stops what make started under it.
+    let mut child = shell(&script, &cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    procs.0.lock().unwrap().insert(id, child.id());
+
+    let streams: Vec<Box<dyn Read + Send>> = vec![
+        Box::new(child.stdout.take().expect("piped stdout")),
+        Box::new(child.stderr.take().expect("piped stderr")),
+    ];
+    let readers: Vec<_> = streams
+        .into_iter()
+        .map(|mut stream| {
+            let app = app.clone();
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let _ = app.emit("proc-data", ProcData { id, data: String::from_utf8_lossy(&buf[..n]).into_owned() });
+                }
+            })
+        })
+        .collect();
+
+    thread::spawn(move || {
+        let code = child.wait().ok().and_then(|s| s.code());
+        for reader in readers {
+            let _ = reader.join();
+        }
+        app.state::<Procs>().0.lock().unwrap().remove(&id);
+        let _ = app.emit("proc-exit", ProcExit { id, code });
+    });
+    Ok(())
+}
+
+fn kill_group(pid: u32) {
+    let _ = Command::new("/bin/kill").args(["-TERM", &format!("-{pid}")]).status();
+}
+
+#[tauri::command]
+fn kill(procs: State<Procs>, id: u32) {
+    if let Some(pid) = procs.0.lock().unwrap().get(&id) {
+        kill_group(*pid);
+    }
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("nepodporovaný odkaz: {url}"));
+    }
+    Command::new("/usr/bin/open").arg(url).status().map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn applescript_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[tauri::command]
+fn open_terminal(cwd: String, command: String) -> Result<(), String> {
+    let line = format!("cd '{}' && {command}", expand(&cwd).replace('\'', "'\\''"));
+    let status = Command::new("/usr/bin/osascript")
+        .args(["-e", "tell application \"Terminal\" to activate"])
+        .args(["-e", &format!("tell application \"Terminal\" to do script {}", applescript_string(&line))])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Terminál nešel otevřít (osascript skončil chybou)".into())
+    }
+}
+
+static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+async fn check_for_update(app: AppHandle, manual: bool) {
+    if UPDATE_RUNNING.swap(true, Ordering::SeqCst) {
+        if manual {
+            app.dialog().message("Kontrola aktualizací už probíhá.").title("Aktualizace").blocking_show();
+        }
+        return;
+    }
+    run_update(&app, manual).await;
+    UPDATE_RUNNING.store(false, Ordering::SeqCst);
+}
+
+async fn run_update(app: &AppHandle, manual: bool) {
+    let found = match app.updater() {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    let update = match found {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            if manual {
+                app.dialog().message("Máš nejnovější verzi.").title("Aktualizace").blocking_show();
+            }
+            return;
+        }
+        Err(e) if manual => return show_error(app, format!("Kontrola aktualizací selhala: {e}")),
+        Err(e) => return eprintln!("update check failed: {e}"),
+    };
+    let install = app
+        .dialog()
+        .message(format!("Je k dispozici verze {}. Nainstalovat a restartovat?", update.version))
+        .title("Aktualizace")
+        .buttons(MessageDialogButtons::OkCancelCustom("Nainstalovat".into(), "Teď ne".into()))
+        .blocking_show();
+    if !install {
+        return;
+    }
+    match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => app.restart(),
+        Err(e) => show_error(app, format!("Instalace aktualizace selhala: {e}")),
+    }
+}
+
+fn show_error(app: &AppHandle, message: String) {
+    app.dialog().message(message).title("Aktualizace").kind(MessageDialogKind::Error).blocking_show();
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+                let settings = MenuItem::with_id(app, "settings", "Nastavení…", true, Some("CmdOrCtrl+,"))?;
+                let updates = MenuItem::with_id(app, "updates", "Zkontrolovat aktualizace…", true, None::<&str>)?;
+                // After "About" and its separator, where macOS apps keep Settings.
+                app_menu.insert_items(&[&settings, &updates, &PredefinedMenuItem::separator(app)?], 2)?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "settings" => {
+                show_main(app);
+                let _ = app.emit("open-settings", ());
+            }
+            "updates" => {
+                tauri::async_runtime::spawn(check_for_update(app.clone(), true));
+            }
+            _ => {}
+        })
+        // Closing the window only hides it: running commands and the menu bar item stay.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .setup(|app| {
+            tauri::async_runtime::spawn(check_for_update(app.handle().clone(), false));
+            Ok(())
+        })
+        .manage(Procs::default())
+        .invoke_handler(tauri::generate_handler![read_text, list_dir, exists, resolve, exec, spawn, kill, open_url, open_terminal])
+        .build(tauri::generate_context!())
+        .expect("error while building the app");
+
+    app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main(app),
+        RunEvent::Exit => {
+            for pid in app.state::<Procs>().0.lock().unwrap().values() {
+                kill_group(*pid);
+            }
+        }
+        _ => {}
+    });
+}

@@ -1,0 +1,306 @@
+import { listen } from '@tauri-apps/api/event'
+import { api, inApp } from './api.js'
+import { STACKS } from './stacks.js'
+import { updateTray } from './tray.js'
+
+const stack = STACKS[0]
+const $ = s => document.querySelector(s)
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const q = s => "'" + String(s).replace(/'/g, "'\\''") + "'"
+const ansi = s => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r(?!\n)/g, '\n')
+const store = {
+  get(k) { try { return localStorage.getItem(k) } catch { return null } },
+  set(k, v) { try { localStorage.setItem(k, v) } catch { /* per-viewer convenience only */ } },
+}
+const ICONS = {
+  grid: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
+  term: '<path d="M4 5h16v14H4z"/><path d="m8 10 3 2-3 2M13 15h3"/>',
+  box: '<path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/>',
+}
+const ico = k => `<svg class="ico" viewBox="0 0 24 24">${ICONS[k]}</svg>`
+const rootKey = 'devpanel.root.' + stack.id
+
+const S = { view: 'overview', filter: '', root: '', env: {}, versions: [], vstate: {}, docker: null, cont: {}, traefik: null, inst: [], updated: null, busy: {}, procs: {}, err: '' }
+const mk = (m, tag, extra) => 'make ' + m + (tag ? ` ${stack.param}=${tag}` : '') + (extra || '')
+
+/* console */
+function line(t, cls) {
+  const pre = $('#cout')
+  if (!pre) return
+  const s = document.createElement('span')
+  if (cls) s.className = cls
+  s.textContent = t.endsWith('\n') ? t : t + '\n'
+  pre.appendChild(s)
+  pre.scrollTop = pre.scrollHeight
+}
+function run(cmd, key) {
+  if (key) S.busy[key] = true
+  $('#con').dataset.min = 'false'
+  line('$ ' + cmd, 'p')
+  const id = api.spawn(cmd, S.root, chunk => line(ansi(chunk).replace(/\n$/, '')), code => {
+    delete S.procs[id]
+    if (key) delete S.busy[key]
+    line(code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, code === 0 ? 'g' : 'e')
+    drawRuns()
+    refresh()
+  })
+  S.procs[id] = cmd
+  drawRuns()
+  render(false)
+}
+function drawRuns() {
+  $('#runs').innerHTML = Object.entries(S.procs).map(([id, cmd]) =>
+    `<span class="run">${esc(cmd.length > 48 ? cmd.slice(0, 46) + '…' : cmd)}<button type="button" data-kill="${id}" aria-label="Zastavit">■</button></span>`).join('')
+}
+function inTerminal(cmd) {
+  line('$ ' + cmd, 'p')
+  line('↗ interaktivní — otevírám v Terminálu', 'w')
+  api.terminal(S.root, cmd).catch(err => line('✗ ' + err, 'e'))
+}
+
+/* state */
+async function loadStatic() {
+  const envTxt = await api.readText(S.root + '/.env').catch(() => '')
+  S.env = Object.fromEntries(envTxt.split('\n').map(l => l.match(/^([A-Z0-9_]+)=(.*)$/)).filter(Boolean)
+    .map(m => [m[1], m[2].replace(/^["']|["']$/g, '')]))
+  S.versions = await stack.versions(api, S.root)
+}
+const STATUS = `command -v docker >/dev/null || { echo __NO_CLI__; exit 0; }
+docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || { echo __DOCKER_DOWN__; exit 0; }
+docker ps -a --format '{{.Names}}\t{{.State}}'
+echo __PORT__; docker port dev_traefik 80 2>/dev/null
+echo __NET__; docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' dev_traefik 2>/dev/null; true`
+async function refresh() {
+  const r = await api.exec(STATUS, S.root).catch(err => ({ out: String(err), code: -1 }))
+  if (r.out.includes('__NO_CLI__')) { S.docker = null; S.err = 'Příkaz docker není v PATH login shellu (/bin/zsh -l).' }
+  else if (r.out.includes('__DOCKER_DOWN__')) S.docker = false
+  else if (!r.out.includes('__PORT__')) { S.docker = null; S.err = r.out.trim().split('\n').pop() || 'neznámá chyba' }
+  else {
+    S.docker = true
+    S.err = ''
+    const [ps, rest] = r.out.split('__PORT__')
+    const [port, net] = (rest || '').split('__NET__')
+    S.cont = Object.fromEntries(ps.trim().split('\n').filter(Boolean).map(l => l.split('\t')))
+    S.traefik = S.cont.dev_traefik !== 'running' ? 'down' : !port.trim() ? 'noport' : !/\bdev_shared\b/.test(net || '') ? 'nonet' : 'ok'
+  }
+  for (const v of S.versions) S.vstate[v.tag] = await stack.versionState(api, S.root, v.tag)
+  const inst = await api.listDir(S.root + '/instances').catch(() => [])
+  S.inst = inst.filter(e => e.is_dir).map(e => e.name)
+  S.updated = new Date()
+  render(false)
+  if (inApp) updateTray(stack, S, { start: t => run(mk('up', t), t), stop: t => run(mk('down', t), t), open: url => api.openUrl(url) })
+    .catch(err => line('✗ menu bar: ' + err, 'e'))
+}
+
+/* render */
+function shell() {
+  $('#root').innerHTML = `<div class="app">
+ <aside class="side">
+  <div><div class="sh">Stacky</div><nav class="nav" id="stacks"></nav></div>
+  <div><div class="sh">${esc(stack.name)}</div><nav class="nav" id="nav"></nav></div>
+  <div class="foot"><div><div class="sh">Sdílené služby</div><div class="svc" id="svc"></div></div>
+   <div><button class="link" type="button" id="settings">Nastavení</button></div></div>
+ </aside>
+ <div class="main">
+  <div class="bar"><h2 id="vt"></h2><span class="upd" id="upd"></span><button class="btn ghost" type="button" id="reload" aria-label="Obnovit">↻</button><button class="kbtn" id="kopen" type="button">Hledat příkaz <kbd>⌘K</kbd></button></div>
+  <div class="view" id="view"></div>
+  <div class="con" id="con" data-min="false"><header><b>Konzole</b><span id="runs"></span><span class="sp"></span><button type="button" id="cclr">Vymazat</button><button type="button" id="cmin">Skrýt</button></header><pre id="cout"></pre></div>
+ </div></div>`
+}
+const put = (el, html) => { if (el && el._h !== html) { el.innerHTML = html; el._h = html } }
+function render(full = true) {
+  if (!$('#view')) return
+  const on = S.versions.filter(v => S.cont[v.tag] === 'running').length
+  put($('#stacks'), STACKS.map(s => `<button type="button" aria-current="${s === stack}">${ico('box')}${esc(s.name)}<span class="cnt">${S.docker ? on + ' běží' : ''}</span></button>`).join(''))
+  put($('#nav'), [['overview', 'Přehled', 'grid'], ['commands', 'Příkazy', 'term']].map(n => `<button type="button" data-v="${n[0]}" aria-current="${S.view === n[0]}">${ico(n[2])}${n[1]}</button>`).join(''))
+  put($('#svc'), stack.shared.map(x => {
+    const st = S.cont[x.c]
+    const bad = x.traefik && st === 'running' && S.traefik !== 'ok'
+    const label = x.url && st === 'running' ? `<a href="${x.url}">${esc(x.n)}</a>` : esc(x.n)
+    return `<div><i class="dot ${st === 'running' ? (bad ? 'bad' : 'on') : ''}"></i>${label}${x.note ? ' ' + esc(x.note) : ''}${bad ? ' <b style="color:var(--acc-ink)">rozbitý</b>' : ''}</div>`
+  }).join(''))
+  $('#vt').textContent = stack.name + ' · ' + (S.view === 'commands' ? 'Příkazy' : 'Přehled')
+  $('#upd').textContent = S.updated ? 'aktualizováno ' + S.updated.toLocaleTimeString('cs-CZ') : ''
+  // A refresh must not wipe what the user picked or typed in the command rows.
+  if (!full && S.view === 'commands') return
+  if (S.view === 'missing') return
+  const keep = document.activeElement?.id === 'cf'
+  put($('#view'), S.view === 'commands' ? commands() : overview())
+  if (keep) { const c = $('#cf'); c.focus(); c.setSelectionRange(c.value.length, c.value.length) }
+}
+function overview() {
+  if (S.docker === false) return '<div class="alert"><b>Docker neodpovídá.</b><span>Pokud Docker Desktop neběží, spusť ho — panel ho sám nespouští. Stav se obnoví sám.</span></div>'
+  if (S.docker === null) return S.err ? `<div class="alert"><b>Stav nejde zjistit.</b><span>${esc(S.err)}</span></div>` : '<p class="meta">Zjišťuji stav…</p>'
+  let h = ''
+  const tr = S.traefik
+  if (tr === 'noport' || tr === 'nonet') h += `<div class="alert"><b>Weby nepojedou.</b><span>Traefik běží, ale ${tr === 'noport' ? 'neposlouchá na portu 80' : 'není v síti dev_shared'}. Oprava znovu vytvoří jen Traefik.</span><button class="btn red" type="button" data-fix ${S.busy.fix ? 'disabled' : ''}>Opravit Traefik</button></div>`
+  if (tr === 'down' && S.versions.some(v => S.cont[v.tag] === 'running')) h += `<div class="alert"><b>Traefik neběží.</b><span>Weby nebudou dostupné.</span><button class="btn red" type="button" data-shared ${S.busy.shared ? 'disabled' : ''}>Spustit sdílené služby</button></div>`
+  const prim = stack.primary(S.env)
+  h += '<div class="grid">' + S.versions.map(v => {
+    const st = S.cont[v.tag], on = st === 'running', vs = S.vstate[v.tag] || {}, b = S.busy[v.tag]
+    const can = vs.installed && !b ? '' : 'disabled'
+    return `<div class="card ${on ? '' : 'off'}">
+  <div class="ct"><h3>${esc(v.tag)}</h3>${v.tag === prim ? '<span class="star">primární</span>' : ''}<span class="st ${on ? 'on' : ''}"><i class="dot ${on ? 'on' : ''}"></i>${b ? 'pracuji…' : on ? 'běží' : st ? 'zastaveno' : 'nevytvořeno'}</span></div>
+  <div class="meta">${esc(v.name)} · PHP ${esc(v.php)}</div>
+  ${on ? `<div class="links"><a href="${stack.url(v.tag)}">Obchod ↗</a><a href="${esc(stack.admin(v.tag, S.env))}">Administrace ↗</a></div>` : '<div class="meta">Odkazy po spuštění</div>'}
+  <div class="row">API Packety<span class="seg"><button type="button" data-api="${v.tag}:prod" aria-pressed="${vs.api === 'prod'}" ${can}>Produkce</button><button type="button" class="stage" data-api="${v.tag}:stage" aria-pressed="${vs.api === 'stage'}" ${can}>Stage</button></span></div>
+  <div class="row">Dev režim PS${vs.dev === null && vs.installed ? ' <span class="meta">(neřízený)</span>' : ''}<button type="button" class="sw" role="switch" aria-label="Dev režim ${v.tag}" aria-checked="${vs.dev === true}" data-dev="${v.tag}" ${can}></button></div>
+  <div class="acts">${on ? `<button class="btn" type="button" data-stop="${v.tag}" ${b ? 'disabled' : ''}>Zastavit</button><button class="btn ghost" type="button" data-term="shell:${v.tag}">Shell</button><button class="btn ghost" type="button" data-term="logs:${v.tag}">Logy</button>` : `<button class="btn pri" type="button" data-start="${v.tag}" ${b ? 'disabled' : ''}>Spustit</button>`}</div>
+ </div>`
+  }).join('') + '</div>'
+  const n = S.inst.length, L = stack.instLimit
+  h += `<div class="sect"><h3>Instance agentů</h3><span class="slots">${Array.from({ length: L }, (_, i) => `<i class="${i < n ? 'u' : ''}"></i>`).join('')}${n} z ${L} míst</span></div>`
+  h += n ? S.inst.map(t => {
+    const on = S.cont[t] === 'running'
+    return `<div class="inst"><i class="dot ${on ? 'on' : ''}"></i><b>${esc(t)}</b><span class="grow meta">${on ? 'běží' : 'zastaveno'}</span>${on ? `<span class="links"><a href="${stack.url(esc(t))}">Obchod ↗</a></span>` : ''}<button class="btn" type="button" data-idown="${esc(t)}" ${S.busy[t] ? 'disabled' : ''}>Shodit</button></div>`
+  }).join('') : '<div class="inst meta">Žádný agent teď nemá vlastní instanci.</div>'
+  return h
+}
+function commands() {
+  const f = S.filter.toLowerCase(), C = stack.commands
+  const list = C.filter(c => !f || (c.t + ' ' + c.m + ' ' + c.d).toLowerCase().includes(f))
+  const groups = [...new Set(list.map(c => c.g))]
+  const prim = stack.primary(S.env)
+  const vopts = c => S.versions.map(v => `<option ${v.tag === prim ? 'selected' : ''}>${esc(v.tag)}</option>`).join('') + (c.inst ? S.inst.map(t => `<option>${esc(t)}</option>`).join('') : '')
+  return `<input class="search" id="cf" type="search" placeholder="Filtrovat příkazy (např. test, api, dopravci)" value="${esc(S.filter)}" autocomplete="off">` +
+    (groups.length ? groups.map(g => `<div class="cg"><h4>${esc(g)}</h4>` + list.filter(c => c.g === g).map(c => {
+      const id = C.indexOf(c)
+      return `<div class="cmd">
+  <div><b>${esc(c.t)}</b> ${c.danger ? '<span class="pill d">nevratné</span>' : ''}${c.term ? '<span class="pill t">v Terminálu</span>' : ''}<p>${esc(c.d)} <code>make ${esc(c.m)}</code></p></div>
+  <div class="r">${c.v ? `<select id="cv${id}" aria-label="Verze">${vopts(c)}</select>` : ''}${c.country ? `<select id="cc${id}" aria-label="Země"><option value="">všechny země</option><option>cz</option><option>sk</option><option>hu</option><option>ro</option><option>pl</option></select><label class="meta"><input type="checkbox" id="cr${id}"> čerstvý feed</label>` : ''}${c.args !== undefined ? `<input id="ca${id}" placeholder="${esc(c.args)}" aria-label="ARGS" style="width:170px">` : ''}<button class="btn ${c.danger ? 'red' : 'pri'}" type="button" data-run="${id}">Spustit</button></div>
+ </div>`
+    }).join('') + '</div>').join('') : '<p class="meta">Nic neodpovídá.</p>')
+}
+
+/* actions */
+function confirmBox(title, html, word, ok) {
+  const ov = document.createElement('div')
+  ov.className = 'ov'
+  ov.innerHTML = `<div class="mod" role="dialog" aria-modal="true"><h3>${esc(title)}</h3><p>${html}</p>${word ? `<p>Pro potvrzení napiš <code>${esc(word)}</code></p><input id="mw" autocomplete="off">` : ''}<div class="acts"><button class="btn" type="button" data-c>Zrušit</button><button class="btn red" type="button" data-o ${word ? 'disabled' : ''}>Provést</button></div></div>`
+  document.body.appendChild(ov)
+  const o = ov.querySelector('[data-o]'), w = ov.querySelector('#mw')
+  if (w) { w.focus(); w.oninput = () => { o.disabled = w.value !== word } } else o.focus()
+  const close = () => ov.remove()
+  ov.onclick = e => { if (e.target === ov || e.target.closest('[data-c]')) close(); else if (e.target === o && !o.disabled) { close(); ok() } }
+  ov.onkeydown = e => { if (e.key === 'Escape') close() }
+}
+function runCmd(id) {
+  const c = stack.commands[id]
+  const tag = c.v ? ($('#cv' + id)?.value || stack.primary(S.env)) : ''
+  let extra = ''
+  if (c.country) {
+    const co = $('#cc' + id)?.value
+    if (co) extra += ' COUNTRY=' + co
+    if ($('#cr' + id)?.checked) extra += ' REFRESH=1'
+  }
+  const a = c.args !== undefined ? ($('#ca' + id)?.value || '').trim() : ''
+  if (a) extra += ' ARGS=' + q(a)
+  const cmd = mk(c.m, tag, extra)
+  const go = () => c.term ? inTerminal(cmd) : run(cmd, c.v && tag ? tag : null)
+  if (c.danger) confirmBox(c.t + (tag ? ' ' + tag : ''), esc(c.danger) + '. Příkaz: <code>' + esc(cmd) + '</code>', c.m === 'drop' ? tag : '', go)
+  else go()
+}
+function settings() {
+  if (document.querySelector('.ov')) return
+  const ov = document.createElement('div')
+  ov.className = 'ov'
+  ov.innerHTML = `<div class="mod" role="dialog" aria-modal="true"><h3>Nastavení</h3><p>Složka dev-stacku ${esc(stack.name)} (kořen s Makefile).</p><input id="sroot" value="${esc(store.get(rootKey) || stack.defaultRoot)}" autocomplete="off"><p class="meta" id="serr"></p><div class="acts"><button class="btn" type="button" data-c>Zrušit</button><button class="btn pri" type="button" data-o>Uložit</button></div></div>`
+  document.body.appendChild(ov)
+  const close = () => ov.remove()
+  ov.onclick = async e => {
+    if (e.target === ov || e.target.closest('[data-c]')) return close()
+    if (!e.target.closest('[data-o]')) return
+    const v = $('#sroot').value.trim().replace(/\/$/, '')
+    if (!(await api.exists(v + '/Makefile').catch(() => false))) { $('#serr').textContent = 'V té složce není Makefile.'; return }
+    store.set(rootKey, v)
+    close()
+    boot()
+  }
+  ov.onkeydown = e => { if (e.key === 'Escape') close() }
+}
+function palette() {
+  if (document.querySelector('.ov')) return
+  const items = []
+  S.versions.forEach(v => {
+    const on = S.cont[v.tag] === 'running'
+    items.push(on ? { t: 'Zastavit ' + v.tag, c: mk('down', v.tag), f: () => run(mk('down', v.tag), v.tag) } : { t: 'Spustit ' + v.tag, c: mk('up', v.tag), f: () => run(mk('up', v.tag), v.tag) })
+    if (on) items.push({ t: 'Otevřít administraci ' + v.tag, c: v.tag + '.localhost', f: () => api.openUrl(stack.admin(v.tag, S.env)) })
+  })
+  stack.commands.forEach(c => { if (c.m !== 'up' && c.m !== 'down') items.push({ t: c.t, c: 'make ' + c.m, f: () => { S.view = 'commands'; S.filter = c.m; render() } }) })
+  const ov = document.createElement('div')
+  ov.className = 'ov'
+  ov.innerHTML = '<div class="pal" role="dialog" aria-modal="true"><input id="pq" placeholder="Co chceš udělat?" autocomplete="off"><ul id="pl" role="listbox"></ul><footer>↑↓ vybrat · Enter spustit · Esc zavřít</footer></div>'
+  document.body.appendChild(ov)
+  let sel = 0, cur = items
+  const qi = ov.querySelector('#pq'), ul = ov.querySelector('#pl')
+  const draw = () => {
+    const s = qi.value.toLowerCase()
+    cur = items.filter(i => (i.t + ' ' + i.c).toLowerCase().includes(s))
+    sel = Math.min(sel, Math.max(cur.length - 1, 0))
+    ul.innerHTML = cur.map((i, n) => `<li role="option" data-i="${n}" aria-selected="${n === sel}">${esc(i.t)}<code>${esc(i.c)}</code></li>`).join('') || '<li>Nic nenalezeno</li>'
+  }
+  const close = () => ov.remove()
+  const pick = n => { const it = cur[n]; if (!it) return; close(); it.f() }
+  qi.oninput = () => { sel = 0; draw() }
+  ov.onkeydown = e => {
+    if (e.key === 'Escape') close()
+    else if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, cur.length - 1); draw(); e.preventDefault() }
+    else if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault() }
+    else if (e.key === 'Enter') pick(sel)
+  }
+  ov.onclick = e => { const li = e.target.closest('li[data-i]'); if (li) pick(+li.dataset.i); else if (e.target === ov) close() }
+  draw()
+  qi.focus()
+}
+
+document.addEventListener('click', e => {
+  // The app window must not navigate away: links open in the default browser.
+  const a = e.target.closest('a[href^="http"]')
+  if (a) { e.preventDefault(); api.openUrl(a.href).catch(err => line('✗ ' + err, 'e')); return }
+  const b = e.target.closest('button')
+  if (!b) return
+  const d = b.dataset
+  if (d.v) { S.view = d.v; render() }
+  else if (d.start) run(mk('up', d.start), d.start)
+  else if (d.stop) run(mk('down', d.stop), d.stop)
+  else if (d.api) { const [t, to] = d.api.split(':'); if ((S.vstate[t] || {}).api !== to) run(mk('api-' + to, t), t) }
+  else if (d.dev) run(mk((S.vstate[d.dev] || {}).dev === true ? 'dev-off' : 'dev-on', d.dev), d.dev)
+  else if (d.term) { const [m, t] = d.term.split(':'); inTerminal(mk(m, t)) }
+  else if (d.fix !== undefined) run(stack.traefikFix, 'fix')
+  else if (d.shared !== undefined) run('make shared', 'shared')
+  else if (d.idown) confirmBox('Shodit ' + d.idown + '?', 'Instance patří agentovi — pokud na ní ještě pracuje, přijde o ni. Smaže kontejner, schéma i soubory instance.', '', () => run('make instance-down NAME=' + d.idown, d.idown))
+  else if (d.run) runCmd(+d.run)
+  else if (d.kill) { line('■ zastavuji: ' + S.procs[d.kill], 'w'); api.kill(+d.kill).catch(err => line('✗ ' + err, 'e')) }
+  else if (b.id === 'kopen') palette()
+  else if (b.id === 'reload') loadStatic().then(refresh).catch(err => line('✗ ' + err, 'e'))
+  else if (b.id === 'settings' || b.id === 'settings2') settings()
+  else if (b.id === 'cclr') $('#cout').textContent = ''
+  else if (b.id === 'cmin') { const c = $('#con'); const m = c.dataset.min !== 'true'; c.dataset.min = m; b.textContent = m ? 'Zobrazit' : 'Skrýt' }
+})
+document.addEventListener('input', e => { if (e.target.id === 'cf') { S.filter = e.target.value; render() } })
+document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette() } })
+
+/* start */
+let timer = null
+async function boot() {
+  clearInterval(timer)
+  S.root = await api.resolve(store.get(rootKey) || stack.defaultRoot).catch(() => '')
+  shell()
+  if (!S.root || !(await api.exists(S.root + '/Makefile').catch(() => false))) {
+    S.view = 'missing'
+    render()
+    put($('#view'), `<div class="alert"><b>Složka dev-stacku nenalezena.</b><span>Nastav cestu ke kořeni ${esc(stack.name)} dev-stacku.</span><button class="btn pri" type="button" id="settings2">Nastavení</button></div>`)
+    return
+  }
+  S.view = 'overview'
+  render()
+  line(`# ${stack.name} · ${S.root}${inApp ? '' : ' (ukázková data — příkazy běží jen v aplikaci)'}`, 'c')
+  try { await loadStatic() } catch (err) { line('✗ nejde načíst verze: ' + err, 'e') }
+  await refresh()
+  timer = setInterval(() => {
+    if (document.visibilityState === 'visible' || Date.now() - (S.updated || 0) > 30000) refresh().catch(err => line('✗ ' + err, 'e'))
+  }, 5000)
+}
+
+if (inApp) listen('open-settings', settings)
+boot()

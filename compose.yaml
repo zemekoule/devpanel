@@ -1,0 +1,30 @@
+name: devpanel
+
+x-dev: &dev
+  build: .
+  image: devpanel-dev
+  pull_policy: build
+  volumes:
+    - .:/app
+    - target:/app/src-tauri/target
+    - cargo:/usr/local/cargo/registry
+    # Linux builds of the native packages, the host node_modules are for macOS.
+    - node_modules:/app/node_modules
+
+services:
+  # UI in the browser over sample data; commands and files work only in the macOS app.
+  web:
+    <<: *dev
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "127.0.0.1:5191:5173"
+
+  rust:
+    <<: *dev
+    working_dir: /app/src-tauri
+    command: cargo check
+
+volumes:
+  target:
+  cargo:
+  node_modules:
