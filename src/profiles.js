@@ -306,10 +306,13 @@ export function syncProfileControls() {
   // Configure runs one version: only its own profile counts, plus everything a save before the run would write.
   for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = !want || P.invalid.size > 0 || (d && blocking.length > 0) || problems(want).length > 0
 }
-function refreshLight() {
-  // The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
+// The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
+function invalidate() {
   const view = document.getElementById('view')
   if (view) view._h = null
+}
+function refreshLight() {
+  invalidate()
   afterRender()
 }
 
@@ -380,9 +383,10 @@ export async function onProfilesClick(b) {
   }
   if (d.preload !== undefined || d.pdiscard !== undefined) {
     const reload = async () => { P.files = {}; P.invalid.clear(); P.carriersFailed = ''; await prepareProfiles() }
-    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Profily se znovu načtou ze souborů a všechny neuložené úpravy zmizí.', '', () => reload().then(() => { refreshLight(); ctx.render() })), false
+    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Profily se znovu načtou ze souborů a všechny neuložené úpravy zmizí.', '', () => reload().then(() => { invalidate(); ctx.render() })), false
     await reload()
-    refreshLight()
+    // The reloaded files can be broken: the old form must not be synced against them, the render shows the new state.
+    invalidate()
     return true
   }
   if (d.ppick) {
