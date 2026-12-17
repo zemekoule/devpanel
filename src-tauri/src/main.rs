@@ -55,8 +55,18 @@ struct ProcExit {
     code: Option<i32>,
 }
 
+#[derive(Serialize, Clone)]
+struct Proc {
+    id: u32,
+    #[serde(skip)]
+    pid: u32,
+    cmd: String,
+    key: Option<String>,
+}
+
+// Commands outlive a reload of the page, so the page can ask which still run.
 #[derive(Default)]
-struct Procs(Mutex<HashMap<u32, u32>>);
+struct Procs(Mutex<HashMap<u32, Proc>>);
 
 #[tauri::command]
 fn read_text(path: String) -> Result<String, String> {
@@ -137,7 +147,7 @@ async fn exec(script: String, cwd: String, timeout: Option<u64>) -> Result<Outpu
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 #[tauri::command]
-fn spawn(app: AppHandle, procs: State<Procs>, script: String, cwd: String) -> Result<u32, String> {
+fn spawn(app: AppHandle, procs: State<Procs>, script: String, cwd: String, key: Option<String>) -> Result<u32, String> {
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     // Own process group, so stopping a command also stops what make started under it.
     let mut child = shell(&script, &cwd)
@@ -146,7 +156,7 @@ fn spawn(app: AppHandle, procs: State<Procs>, script: String, cwd: String) -> Re
         .process_group(0)
         .spawn()
         .map_err(|e| e.to_string())?;
-    procs.0.lock().unwrap().insert(id, child.id());
+    procs.0.lock().unwrap().insert(id, Proc { id, pid: child.id(), cmd: script, key });
 
     let streams: Vec<Box<dyn Read + Send>> = vec![
         Box::new(child.stdout.take().expect("piped stdout")),
@@ -244,14 +254,19 @@ mod tests {
 // SIGTERM now; SIGKILL for the group if the command is still registered after a grace period.
 #[tauri::command]
 fn kill(app: AppHandle, procs: State<Procs>, id: u32) {
-    let Some(pid) = procs.0.lock().unwrap().get(&id).copied() else { return };
+    let Some(pid) = procs.0.lock().unwrap().get(&id).map(|p| p.pid) else { return };
     kill_group(pid);
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(3));
-        if app.state::<Procs>().0.lock().unwrap().get(&id) == Some(&pid) {
+        if app.state::<Procs>().0.lock().unwrap().get(&id).map(|p| p.pid) == Some(pid) {
             let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{pid}")]).status();
         }
     });
+}
+
+#[tauri::command]
+fn list_procs(procs: State<Procs>) -> Vec<Proc> {
+    procs.0.lock().unwrap().values().cloned().collect()
 }
 
 #[tauri::command]
@@ -373,7 +388,7 @@ fn main() {
             Ok(())
         })
         .manage(Procs::default())
-        .invoke_handler(tauri::generate_handler![read_text, list_dir, exists, resolve, exec, spawn, kill, open_url, open_terminal])
+        .invoke_handler(tauri::generate_handler![read_text, list_dir, exists, resolve, exec, spawn, kill, list_procs, open_url, open_terminal])
         .build(tauri::generate_context!())
         .expect("error while building the app");
 
@@ -381,8 +396,8 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app),
         RunEvent::Exit => {
-            for pid in app.state::<Procs>().0.lock().unwrap().values() {
-                kill_group(*pid);
+            for p in app.state::<Procs>().0.lock().unwrap().values() {
+                kill_group(p.pid);
             }
         }
         _ => {}

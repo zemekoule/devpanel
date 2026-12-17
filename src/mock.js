@@ -42,7 +42,7 @@ export const mock = {
       .map(n => `${n}\t${running.has(n) ? 'running' : 'exited'}`).join('\n')
     return { out: `${ps}\n__PORT__\n0.0.0.0:80\n__NET__\ndev_shared \n`, code: 0 }
   },
-  async spawn(script, cwd, onData, onExit) {
+  async spawn(script, cwd, key, onData, onExit) {
     const id = ++seq
     const m = script.match(/make (\S+)(?: PS=(\S+))?/)
     const lines = [`(ukázka) ${script}`, '…', 'hotovo']
@@ -59,6 +59,8 @@ export const mock = {
     return id
   },
   async kill() {},
+  attach() {},
+  async listProcs() { return [] },
   async openUrl(url) { window.open(url, '_blank') },
   async terminal(cwd, command) { console.log('terminal:', cwd, command) },
 }

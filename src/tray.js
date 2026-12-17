@@ -11,7 +11,6 @@ export async function updateTray(stack, S, act) {
   const on = S.versions.filter(v => S.cont[v.tag] === 'running')
   const key = JSON.stringify([S.root, S.docker, on.map(v => v.tag), S.versions.map(v => v.tag)])
   if (key === last && tray) return
-  last = key
 
   const items = [], made = []
   for (const v of S.docker ? S.versions : []) {
@@ -39,6 +38,8 @@ export async function updateTray(stack, S, act) {
     await tray.setTooltip(tooltip)
     await tray.setMenu(menu)
   }
+  // Remembered only now: a failed update is retried on the next probe.
+  last = key
   // Menu objects are native resources: the replaced menu has to be released explicitly.
   const old = owned
   owned = made

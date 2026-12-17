@@ -25,13 +25,17 @@ export const api = inApp ? {
   exists: path => invoke('exists', { path }),
   resolve: path => invoke('resolve', { path }),
   exec: (script, cwd, timeout) => invoke('exec', { script, cwd, timeout }),
-  async spawn(script, cwd, onData, onExit) {
-    const id = await invoke('spawn', { script, cwd })
+  async spawn(script, cwd, key, onData, onExit) {
+    const id = await invoke('spawn', { script, cwd, key })
+    api.attach(id, onData, onExit)
+    return id
+  },
+  attach(id, onData, onExit) {
     handlers[id] = { onData, onExit }
     for (const ev of early[id] ?? []) deliver(id, ev)
     delete early[id]
-    return id
   },
+  listProcs: () => invoke('list_procs'),
   kill: id => invoke('kill', { id }),
   openUrl: url => invoke('open_url', { url }),
   terminal: (cwd, command) => invoke('open_terminal', { cwd, command }),

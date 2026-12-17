@@ -54,26 +54,42 @@ function guard(key) {
 }
 function run(cmd, key) {
   if (!guard(key)) return
-  // Counted before the process exists, so a second click cannot slip in while spawn is on its way.
-  S.running++
-  if (key) S.busy[key] = true
   $('#con').dataset.min = 'false'
   line('$ ' + cmd, 'p')
-  let pid = null, finished = false
-  const done = (id, code, err) => {
-    finished = true
-    if (id) delete S.procs[id]
-    S.running--
-    if (key) delete S.busy[key]
-    line(err ? '✗ ' + err : code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, !err && code === 0 ? 'g' : 'e')
-    drawRuns()
-    refresh()
-  }
-  // A very short command can finish (events delivered) before spawn resolves; then it never gets a stop button.
-  api.spawn(cmd, S.root, chunk => write(ansi(chunk)), code => done(pid, code))
-    .then(id => { pid = id; if (!finished) { S.procs[id] = cmd; drawRuns() } })
-    .catch(err => done(null, null, err))
+  const t = track(cmd, key)
+  api.spawn(cmd, S.root, key, chunk => write(ansi(chunk)), t.done)
+    .then(t.started)
+    .catch(err => t.done(null, err))
   render(false)
+}
+// Counted before the process exists, so a second click cannot slip in while spawn is on its way.
+function track(cmd, key) {
+  S.running++
+  if (key) S.busy[key] = true
+  let id = null, finished = false
+  return {
+    // A very short command can finish (events delivered) before spawn resolves; then it never gets a stop button.
+    started(pid) { id = pid; if (!finished) { S.procs[id] = cmd; drawRuns() } },
+    done(code, err) {
+      finished = true
+      if (id) delete S.procs[id]
+      S.running--
+      if (key) delete S.busy[key]
+      line(err ? '✗ ' + err : code === 0 ? '✓ hotovo' : code === null ? '✗ přerušeno' : `✗ skončilo s kódem ${code}`, !err && code === 0 ? 'g' : 'e')
+      drawRuns()
+      refresh()
+    },
+  }
+}
+// After a reload of the page, commands started before it still run in Rust: take over their output, locks and stop buttons.
+async function adopt() {
+  for (const p of await api.listProcs().catch(() => [])) {
+    if (p.id in S.procs) continue
+    line(`$ ${p.cmd} (běží z dřívějška)`, 'p')
+    const t = track(p.cmd, p.key ?? null)
+    t.started(p.id)
+    api.attach(p.id, chunk => write(ansi(chunk)), t.done)
+  }
 }
 function drawRuns() {
   $('#runs').innerHTML = Object.entries(S.procs).map(([id, cmd]) =>
@@ -107,9 +123,14 @@ docker ps -a --format '{{.Names}}\t{{.State}}' || { echo __PS_FAILED__; exit 0; 
 echo __PORT__; docker port dev_traefik 80 2>/dev/null
 echo __NET__; docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' dev_traefik 2>/dev/null; true`
 // One status probe at a time: a slow Docker must not pile up shells or let an older answer win.
-let inFlight = null
+// A refresh asked for during a probe runs once more after it: that probe may have sampled Docker before the change.
+let inFlight = null, again = false
 function refresh() {
-  if (!inFlight) inFlight = probe().finally(() => { inFlight = null })
+  if (inFlight) { again = true; return inFlight }
+  inFlight = probe().finally(() => {
+    inFlight = null
+    if (again) { again = false; refresh() }
+  })
   return inFlight
 }
 async function probe() {
@@ -281,6 +302,11 @@ function runCmd(id) {
   const a = c.args !== undefined ? ($('#ca' + id)?.value || '').trim() : ''
   if (a) extra += ' ARGS=' + q(a)
   const cmd = mk(c.m, tag, extra)
+  // make down-all looks for instances in its own checkout; from a worktree it would not see the agents' and stop their DB.
+  if (c.m === 'down-all' && S.instRoot && S.instRoot !== S.root) {
+    line(`✗ ${c.t}: složka stacku je worktree a instance agentů jsou v ${S.instRoot} — spusť to tam (Nastavení).`, 'e')
+    return
+  }
   const go = () => c.term ? inTerminal(cmd, c.v ? tag : null) : run(cmd, c.all ? ALL : c.v ? tag : null)
   if (c.danger) confirmBox(c.t + (tag ? ' ' + tag : ''), esc(c.danger) + '. Příkaz: <code>' + esc(cmd) + '</code>', c.m === 'drop' ? tag : '', go)
   else go()
@@ -393,4 +419,4 @@ async function boot() {
 }
 
 if (inApp) listen('open-settings', settings)
-boot()
+boot().then(adopt)
