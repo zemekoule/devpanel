@@ -139,16 +139,17 @@ function touch() { const f = P.files[P.tab]; f.dirty = true; f.rev++ }
 /* render */
 const esc = s => ctx.esc(s)
 const scopeLabel = t => (t === 'base' ? 'Všechny verze' : `Jen ${t}`)
+const tabsHtml = () => tabList().map(t => `<button type="button" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')
 const fileLabel = t => (t === 'base' ? cfg().base : cfg().override(t))
 export function profilesView() {
   // Leaving the view drops what was typed but invalid (it never reached the document); say so instead of hiding it.
   if (P.invalid.size) { P.invalid.clear(); ctx.line('⚠ Neplatné hodnoty z formuláře profilů jsem zahodil, pole ukazují poslední platnou hodnotu.', 'w') }
-  const tabs = tabList()
-  let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" role="group" aria-label="Které nastavení upravuješ">${tabs.map(t => `<button type="button" data-pt="${esc(t)}" aria-pressed="${t === P.tab}">${esc(scopeLabel(t))}</button>`).join('')}</div>
+  let h = `<div class="pscope"><span class="fl">Upravuješ</span><div class="seg" id="ptabs" role="group" aria-label="Které nastavení upravuješ">${tabsHtml()}</div>
    <p class="help">${P.tab === 'base' ? `Nastavení pro všechny verze (<code>${esc(cfg().dir)}/${esc(cfg().base)}</code>). Jednotlivé verze ho můžou přepsat.`
      : `Odchylky jen pro ${esc(P.tab)} (<code>${esc(cfg().dir)}/${esc(fileLabel(P.tab))}</code>). Co tu nepřepíšeš, bere se z nastavení pro všechny verze.`}</p></div>`
   const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
   if (broken) return h + `<div class="alert"><b>Profil nejde upravit.</b><span>${esc(broken.error)}</span><button class="btn" type="button" data-preload>Načíst znovu</button></div>`
+  h += '<div class="alert" id="pstale" hidden></div>'
   const secs = cfg().sections
   if (P.sec >= secs.length) P.sec = 0
   const sec = secs[P.sec]
@@ -277,8 +278,15 @@ export function syncProfileControls() {
   st.className = bad || d ? 'dirty' : 'clean'
   st.textContent = P.invalid.size ? '● Oprav zvýrazněná pole' : blocking.length ? `● Oprav: ${problemLine(blocking[0])}` : d ? '● Neuložené změny' : 'Vše uloženo'
   document.querySelector('[data-psave]').disabled = !d || bad
-  // Without edits the same button reloads the files, e.g. after they changed outside the panel.
-  document.querySelector('[data-pdiscard]').textContent = d || P.invalid.size ? 'Zahodit změny' : 'Načíst znovu'
+  document.querySelector('[data-pdiscard]').disabled = !d && !P.invalid.size
+  // Versions read after the view opened (right after start) get their tabs without rebuilding the form.
+  const tabs = document.getElementById('ptabs')
+  if (tabs && [...tabs.children].map(b => b.dataset.pt).join() !== ['base', ...ctx.S.versions.map(v => v.tag)].join()) {
+    tabs.innerHTML = tabsHtml()
+    loadVersions().then(syncProfileControls)
+  }
+  checkDisk()
+  showStale()
   for (const tb of document.querySelectorAll('[data-pt]')) {
     const t = tb.dataset.pt
     tb.textContent = scopeLabel(t) + (P.files[t]?.dirty ? ' ●' : '')
@@ -462,7 +470,7 @@ export function onProfilesInput(el) {
 export function onProfilesEnter(el) {
   const v = el.value.trim()
   if (!el.dataset.padd || !v) return false
-  if (P.invalid.size) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Načíst znovu").', 'e'); return false }
+  if (P.invalid.size) { ctx.line('✗ Nejdřív oprav zvýrazněná pole (nebo je zahoď přes „Zahodit změny").', 'e'); return false }
   const f = fieldById(el.dataset.padd), { doc } = field(f)
   // A second chip of the same name would make a zone rename ambiguous.
   if ((field(f).value ?? []).map(String).includes(v)) { ctx.line(`✗ „${v}“ už v seznamu je.`, 'e'); return false }
@@ -511,6 +519,31 @@ function renameBox(title, note, value, ok) {
   ov.onkeydown = e => { if (e.key === 'Escape') close(); else if (e.key === 'Enter' && e.target === input) submit() }
 }
 
+// Status refreshes (every few seconds) also compare the files with disk, so a change from an editor or git shows up.
+let checking = false, checkedAt = 0
+async function checkDisk() {
+  if (checking || Date.now() - checkedAt < 3000) return
+  checking = true
+  checkedAt = Date.now()
+  try {
+    for (const f of Object.values(P.files)) {
+      const was = f.original
+      const disk = await readOrNull(f.path).catch(() => was)
+      // A save during the read changes original; this answer then describes the file before it.
+      if (f.original === was) f.stale = disk !== was
+    }
+  } finally { checking = false }
+  showStale()
+}
+function showStale() {
+  const bar = document.getElementById('pstale')
+  if (!bar) return
+  const stale = Object.values(P.files).filter(f => f.stale)
+  bar.hidden = !stale.length
+  const html = stale.length ? `<b>${stale.length > 1 ? 'Soubory se změnily' : 'Soubor se změnil'} mimo panel.</b><span>${stale.map(f => `<code>${esc(f.path.split('/').slice(-3).join('/'))}</code>`).join(', ')} — editor ukazuje starší stav.${dirty() ? ' Načtením přijdeš o neuložené změny.' : ''}</span><button class="btn pri" type="button" data-preload>Načíst</button>` : ''
+  if (bar._h !== html) { bar.innerHTML = html; bar._h = html }
+}
+
 // make configure reads the files on disk: they must still be what the editor shows, or the run would apply something unseen.
 async function sameOnDisk(target) {
   // The target's override counts even if its tab was never opened: configure merges it in.
@@ -520,7 +553,9 @@ async function sameOnDisk(target) {
     let disk
     try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err}`, 'e'); return false }
     if (disk !== f.original) {
-      ctx.line(`✗ ${f.path} se změnil mimo panel — editor ukazuje starý stav. Nejdřív „Načíst znovu", pak spusť znovu.`, 'e')
+      ctx.line(`✗ ${f.path} se změnil mimo panel — editor ukazuje starý stav. Nejdřív ho načti (lišta nahoře), pak spusť znovu.`, 'e')
+      f.stale = true
+      showStale()
       return false
     }
   }
@@ -543,7 +578,9 @@ async function saveAll() {
     let disk
     try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — nic jsem neuložil.`, 'e'); return false }
     if (disk !== f.original) {
-      ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — nic jsem neuložil. „Načíst znovu" zahodí změny a načte aktuální soubory.`, 'e')
+      ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — nic jsem neuložil. Načtení (lišta nahoře) zahodí změny a načte aktuální soubory.`, 'e')
+      f.stale = true
+      showStale()
       return false
     }
   }
