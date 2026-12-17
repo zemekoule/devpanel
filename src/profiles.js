@@ -252,14 +252,17 @@ export async function onProfilesClick(b) {
       if (!saved) { ctx.line('✗ Profil se nepodařilo uložit, configure jsem nespustil.', 'e'); return false }
     }
     if (!(await sameOnDisk(t))) return false
-  }
-  if (d.pdry !== undefined) { ctx.run(cfg().dryRun(document.getElementById('ptarget').value), document.getElementById('ptarget').value); return false }
-  if (d.papply !== undefined) {
-    const t = document.getElementById('ptarget').value
+    // Edits made during the save would not be on disk, and the target picked at the click must still run: else stop.
+    if (dirty() || P.invalid.size) { ctx.line('✗ Během ukládání přibyly změny — configure jsem nespustil, ulož a spusť znovu.', 'e'); return false }
+    if (ctx.S.cont[t] !== 'running') { ctx.line(`✗ ${t} mezitím přestala běžet — configure jsem nespustil.`, 'e'); return false }
+    if (d.pdry !== undefined) { ctx.run(cfg().dryRun(t), t); return false }
     const exact = cfg().sections.filter(s => s.mode === 'exact').map(s => s.title.toLowerCase()).join(', ')
     ctx.confirmBox(`Aplikovat profil na ${t}?`, `Sekce s přesnou sadou (${esc(exact)}) v ${esc(t)} smažou nebo deaktivují vše, co v profilu není — třeba demo produkty a ostatní země. Doporučuji nejdřív „Zkusit nanečisto".`, '',
       // Checked again on confirm: the files could change while the dialog was open.
-      async () => { if (await sameOnDisk(t)) ctx.run(cfg().apply(t), t) })
+      async () => {
+        if (dirty() || P.invalid.size) { ctx.line('✗ Profil má neuložené změny — aplikaci jsem nespustil.', 'e'); return }
+        if (await sameOnDisk(t)) ctx.run(cfg().apply(t), t)
+      })
     return false
   }
   return false
