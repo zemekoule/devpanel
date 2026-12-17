@@ -180,9 +180,8 @@ function render(full = true) {
   // A refresh must not wipe what the user picked or typed in the command rows.
   if (!full && S.view === 'commands') return syncTargets()
   if (S.view === 'missing') return
-  const keep = document.activeElement?.id === 'cf'
   put($('#view'), S.view === 'commands' ? commands() : overview())
-  if (keep) { const c = $('#cf'); c.focus(); c.setSelectionRange(c.value.length, c.value.length) }
+  if (S.view === 'commands') applyFilter()
 }
 function overview() {
   if (S.docker === false) return '<div class="alert"><b>Docker neodpovídá.</b><span>Pokud Docker Desktop neběží, spusť ho — panel ho sám nespouští. Stav se obnoví sám.</span></div>'
@@ -224,20 +223,34 @@ function syncTargets() {
     sel.innerHTML = gone + tags.map(t => `<option ${t === sel.value ? 'selected' : ''}>${esc(t)}</option>`).join('')
   }
 }
+// All rows are rendered once and the filter only hides them, so picked versions and typed ARGS survive filtering.
 function commands() {
-  const f = S.filter.toLowerCase(), C = stack.commands
-  const list = C.filter(c => !f || (c.t + ' ' + c.m + ' ' + c.d).toLowerCase().includes(f))
-  const groups = [...new Set(list.map(c => c.g))]
+  const C = stack.commands
+  const groups = [...new Set(C.map(c => c.g))]
   const prim = stack.primary(S.env)
   const vopts = c => S.versions.map(v => `<option ${v.tag === prim ? 'selected' : ''}>${esc(v.tag)}</option>`).join('') + (c.inst ? S.inst.map(t => `<option>${esc(t)}</option>`).join('') : '')
-  return `<input class="search" id="cf" type="search" placeholder="Filtrovat příkazy (např. test, api, dopravci)" value="${esc(S.filter)}" autocomplete="off">` +
-    (groups.length ? groups.map(g => `<div class="cg"><h4>${esc(g)}</h4>` + list.filter(c => c.g === g).map(c => {
+  return '<input class="search" id="cf" type="search" placeholder="Filtrovat příkazy (např. test, api, dopravci)" autocomplete="off">' +
+    groups.map(g => `<div class="cg"><h4>${esc(g)}</h4>` + C.filter(c => c.g === g).map(c => {
       const id = C.indexOf(c)
-      return `<div class="cmd">
+      return `<div class="cmd" data-hay="${esc((c.t + ' ' + c.m + ' ' + c.d).toLowerCase())}">
   <div><b>${esc(c.t)}</b> ${c.danger ? '<span class="pill d">nevratné</span>' : ''}${c.term ? '<span class="pill t">v Terminálu</span>' : ''}<p>${esc(c.d)} <code>make ${esc(c.m)}</code></p></div>
   <div class="r">${c.v ? `<select id="cv${id}" aria-label="Verze">${vopts(c)}</select>` : ''}${c.country ? `<select id="cc${id}" aria-label="Země"><option value="">všechny země</option><option>cz</option><option>sk</option><option>hu</option><option>ro</option><option>pl</option></select><label class="meta"><input type="checkbox" id="cr${id}"> čerstvý feed</label>` : ''}${c.args !== undefined ? `<input id="ca${id}" placeholder="${esc(c.args)}" aria-label="ARGS" style="width:170px">` : ''}<button class="btn ${c.danger ? 'red' : 'pri'}" type="button" data-run="${id}">Spustit</button></div>
  </div>`
-    }).join('') + '</div>').join('') : '<p class="meta">Nic neodpovídá.</p>')
+    }).join('') + '</div>').join('') + '<p class="meta" id="cnone" hidden>Nic neodpovídá.</p>'
+}
+function applyFilter() {
+  const cf = $('#cf')
+  if (!cf) return
+  if (cf.value !== S.filter) cf.value = S.filter
+  const f = S.filter.toLowerCase()
+  let any = false
+  for (const g of document.querySelectorAll('.cg')) {
+    let shown = false
+    for (const row of g.querySelectorAll('.cmd')) { row.hidden = !!f && !row.dataset.hay.includes(f); shown ||= !row.hidden }
+    g.hidden = !shown
+    any ||= shown
+  }
+  $('#cnone').hidden = any
 }
 
 /* actions */
@@ -350,7 +363,7 @@ document.addEventListener('click', e => {
   else if (b.id === 'cclr') $('#cout').textContent = ''
   else if (b.id === 'cmin') { const c = $('#con'); const m = c.dataset.min !== 'true'; c.dataset.min = m; b.textContent = m ? 'Zobrazit' : 'Skrýt' }
 })
-document.addEventListener('input', e => { if (e.target.id === 'cf') { S.filter = e.target.value; render() } })
+document.addEventListener('input', e => { if (e.target.id === 'cf') { S.filter = e.target.value; applyFilter() } })
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette() } })
 
 /* start */

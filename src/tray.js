@@ -9,7 +9,7 @@ let owned = []
 // Menu bar item: how many versions run, start/stop and links per version.
 export async function updateTray(stack, S, act) {
   const on = S.versions.filter(v => S.cont[v.tag] === 'running')
-  const key = JSON.stringify([S.docker, on.map(v => v.tag), S.versions.map(v => v.tag)])
+  const key = JSON.stringify([S.root, S.docker, on.map(v => v.tag), S.versions.map(v => v.tag)])
   if (key === last && tray) return
   last = key
 

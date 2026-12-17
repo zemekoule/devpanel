@@ -241,11 +241,17 @@ mod tests {
     }
 }
 
+// SIGTERM now; SIGKILL for the group if the command is still registered after a grace period.
 #[tauri::command]
-fn kill(procs: State<Procs>, id: u32) {
-    if let Some(pid) = procs.0.lock().unwrap().get(&id) {
-        kill_group(*pid);
-    }
+fn kill(app: AppHandle, procs: State<Procs>, id: u32) {
+    let Some(pid) = procs.0.lock().unwrap().get(&id).copied() else { return };
+    kill_group(pid);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        if app.state::<Procs>().0.lock().unwrap().get(&id) == Some(&pid) {
+            let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{pid}")]).status();
+        }
+    });
 }
 
 #[tauri::command]

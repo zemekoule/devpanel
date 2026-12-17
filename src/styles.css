@@ -102,3 +102,4 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
 @media(max-width:720px){.app{grid-template-columns:minmax(0,1fr)}.side{display:none}.cmd{grid-template-columns:minmax(0,1fr)}.cmd .r{justify-content:start}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 #root{height:100%}
+[hidden]{display:none!important}
