@@ -10,7 +10,7 @@ const MODES = {
 }
 
 let ctx = null
-const P = { tab: 'base', files: {}, carriers: [], loadedRoot: '' }
+const P = { tab: 'base', files: {}, carriers: [], loadedRoot: '', invalid: new Set() }
 
 export function initProfiles(c) { ctx = c }
 
@@ -18,16 +18,25 @@ const cfg = () => ctx.stack.profiles
 const fileOf = tab => `${ctx.S.root}/${cfg().dir}/${tab === 'base' ? cfg().base : cfg().override(tab)}`
 const dirty = () => Object.values(P.files).some(f => f.dirty)
 
+// Only a file that does not exist counts as empty; a file that exists but cannot be read must never be overwritten.
+async function readOrNull(path) {
+  if (!(await ctx.api.exists(path))) return null
+  return ctx.api.readText(path)
+}
 async function load(tab) {
   const path = fileOf(tab)
-  let text = null
-  try { text = await ctx.api.readText(path) } catch { /* an override file is optional */ }
-  P.files[tab] = { path, original: text, doc: parseDocument(text ?? ''), dirty: false }
+  const f = { path, original: null, doc: null, dirty: false, error: '' }
+  try {
+    f.original = await readOrNull(path)
+    f.doc = parseDocument(f.original ?? '')
+    if (f.doc.errors.length) f.error = `${path} není platný YAML: ${f.doc.errors[0].message}`
+  } catch (err) { f.error = `${path} nejde přečíst: ${err}` }
+  P.files[tab] = f
 }
 
 // Loads what the current tab needs; call before rendering the view.
 export async function prepareProfiles() {
-  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = []; P.tab = 'base'; P.loadedRoot = ctx.S.root }
+  if (P.loadedRoot !== ctx.S.root) { P.files = {}; P.carriers = []; P.tab = 'base'; P.loadedRoot = ctx.S.root; P.invalid.clear() }
   if (P.tab !== 'base' && !ctx.S.versions.some(v => v.tag === P.tab)) P.tab = 'base'
   if (!P.files.base) await load('base')
   if (P.tab !== 'base' && !P.files[P.tab]) await load(P.tab)
@@ -65,7 +74,9 @@ const esc = s => ctx.esc(s)
 export function profilesView() {
   const { S } = ctx
   const tabs = ['base', ...S.versions.map(v => v.tag)]
-  let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}</button>`).join('')}</div>`
+  let h = `<div class="tabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-pt="${esc(t)}" aria-selected="${t === P.tab}">${t === 'base' ? 'Společný (base.yml)' : esc(t) + '.yml'}${P.files[t]?.dirty ? ' ●' : ''}</button>`).join('')}</div>`
+  const broken = [P.files.base, P.files[P.tab]].find(f => f?.error)
+  if (broken) return h + `<div class="alert"><b>Profil nejde upravit.</b><span>${esc(broken.error)}</span><button class="btn" type="button" data-preload>Načíst znovu</button></div>`
   h += '<div class="pf"><div>'
   for (const [si, sec] of cfg().sections.entries()) {
     const m = MODES[sec.mode]
@@ -73,12 +84,10 @@ export function profilesView() {
     for (const [fi, f] of sec.fields.entries()) h += fieldView(f, `${si}.${fi}`)
     h += '</div>'
   }
-  const running = S.versions.filter(v => S.cont[v.tag] === 'running')
-  const target = P.tab !== 'base' ? P.tab : ctx.stack.primary(S.env)
-  h += `<div class="save"><span class="${dirty() ? 'dirty' : 'clean'}">${dirty() ? '● Neuložené změny' : 'Uloženo'}</span>
-   <button class="btn" type="button" data-preload>Načíst znovu</button><button class="btn pri" type="button" data-psave ${dirty() ? '' : 'disabled'}>Uložit</button>
-   <select id="ptarget" class="btn" aria-label="Cílová verze">${running.map(v => `<option ${v.tag === target ? 'selected' : ''}>${esc(v.tag)}</option>`).join('')}</select>
-   <button class="btn" type="button" data-pdry ${dirty() || !running.length ? 'disabled' : ''}>Zkusit nanečisto</button><button class="btn red" type="button" data-papply ${dirty() || !running.length ? 'disabled' : ''}>Aplikovat</button></div>`
+  h += `<div class="save"><span id="pstate"></span>
+   <button class="btn" type="button" data-preload>Načíst znovu</button><button class="btn pri" type="button" data-psave>Uložit</button>
+   <select id="ptarget" class="btn" aria-label="Cílová verze"></select>
+   <button class="btn" type="button" data-pdry>Zkusit nanečisto</button><button class="btn red" type="button" data-papply>Aplikovat</button></div>`
   h += `</div><div><pre class="yaml" id="pyaml"></pre></div></div>`
   h += `<datalist id="carrier-list">${P.carriers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</datalist>`
   return h
@@ -115,14 +124,29 @@ function cell(c, v, key, dis, zones) {
 }
 export function afterRender() {
   const pre = document.getElementById('pyaml')
-  if (pre && P.files[P.tab]) pre.textContent = `# ${P.files[P.tab].path.split('/').slice(-3).join('/')}\n` + P.files[P.tab].doc.toString(YAML_OPTS)
+  if (pre && P.files[P.tab]?.doc && !P.files[P.tab].error) pre.textContent = `# ${P.files[P.tab].path.split('/').slice(-3).join('/')}\n` + P.files[P.tab].doc.toString(YAML_OPTS)
+  syncProfileControls()
+}
+// Save state and the dry-run target follow the files and the running containers without rebuilding the form.
+export function syncProfileControls() {
+  const st = document.getElementById('pstate')
+  if (!st) return
+  const d = dirty(), bad = P.invalid.size > 0
+  st.className = bad || d ? 'dirty' : 'clean'
+  st.textContent = bad ? '● Oprav zvýrazněná pole' : d ? '● Neuložené změny' : 'Uloženo'
+  document.querySelector('[data-psave]').disabled = !d || bad
+  const sel = document.getElementById('ptarget')
+  const running = ctx.S.versions.filter(v => ctx.S.cont[v.tag] === 'running').map(v => v.tag)
+  const want = running.includes(sel.value) ? sel.value : running.includes(P.tab) ? P.tab : ctx.stack.primary(ctx.S.env)
+  if ([...sel.options].map(o => o.value).join() !== running.join()) sel.innerHTML = running.map(t => `<option>${esc(t)}</option>`).join('')
+  if (running.includes(want)) sel.value = want
+  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = d || bad || !running.length
 }
 function refreshLight() {
+  // The DOM now differs from the HTML main.js cached, so the next render must rebuild the form.
+  const view = document.getElementById('view')
+  if (view) view._h = null
   afterRender()
-  const st = document.querySelector('.save span')
-  if (st) { st.className = 'dirty'; st.textContent = '● Neuložené změny' }
-  document.querySelector('[data-psave]')?.removeAttribute('disabled')
-  for (const b of document.querySelectorAll('[data-pdry],[data-papply]')) b.disabled = true
 }
 
 /* edits */
@@ -177,9 +201,10 @@ export async function onProfilesClick(b) {
   }
   if (d.pcarriers !== undefined) { await loadCarriers(); return true }
   if (d.preload !== undefined) {
-    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Načte profily znovu z disku.', '', async () => { P.files = {}; await prepareProfiles(); ctx.render() }), false
-    P.files = {}
-    await prepareProfiles()
+    const reload = async () => { P.files = {}; P.invalid.clear(); await prepareProfiles() }
+    if (dirty()) return ctx.confirmBox('Zahodit neuložené změny?', 'Načte profily znovu z disku.', '', () => reload().then(() => { refreshLight(); ctx.render() })), false
+    await reload()
+    refreshLight()
     return true
   }
   if (d.psave !== undefined) { await save(); return true }
@@ -202,8 +227,14 @@ export function onProfilesInput(el) {
     const [id, i, k] = el.dataset.c.split(':')
     const f = fieldById(id), c = f.cols.find(x => x.k === k), { doc } = field(f)
     const v = convert(c, el.type === 'checkbox' ? el.checked : el.value)
-    if (v === undefined || v === false || (typeof v === 'number' && Number.isNaN(v))) doc.deleteIn([...f.path, Number(i), k])
-    else doc.setIn([...f.path, Number(i), k], scalar(doc, v))
+    // A required number that is empty or not a number stays out of the YAML and blocks saving until fixed.
+    const bad = c.type === 'number' && (v === undefined ? !c.optional : !Number.isFinite(v))
+    el.classList.toggle('bad', bad)
+    if (bad) P.invalid.add(el.dataset.c); else P.invalid.delete(el.dataset.c)
+    if (!bad) {
+      if (v === undefined || v === false) doc.deleteIn([...f.path, Number(i), k])
+      else doc.setIn([...f.path, Number(i), k], scalar(doc, v))
+    }
   } else return false
   touch()
   refreshLight()
@@ -220,21 +251,24 @@ export function onProfilesEnter(el) {
   return true
 }
 
+// Saves every changed file (base and overrides), each only if nobody changed it on disk since it was loaded.
 async function save() {
-  const f = P.files[P.tab]
-  let disk = null
-  try { disk = await ctx.api.readText(f.path) } catch { /* not created yet */ }
-  if (disk !== f.original) {
-    ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — změny jsem neuložil. „Načíst znovu" je zahodí a načte aktuální soubor.`, 'e')
-    return
+  if (P.invalid.size) return
+  for (const f of Object.values(P.files).filter(x => x.dirty)) {
+    let disk
+    try { disk = await readOrNull(f.path) } catch (err) { ctx.line(`✗ ${f.path} nejde přečíst: ${err} — neuložil jsem ho.`, 'e'); continue }
+    if (disk !== f.original) {
+      ctx.line(`✗ ${f.path} se mezitím změnil mimo panel — změny jsem neuložil. „Načíst znovu" je zahodí a načte aktuální soubor.`, 'e')
+      continue
+    }
+    const text = f.doc.toString(YAML_OPTS)
+    try {
+      await ctx.api.writeText(f.path, text)
+      f.original = text
+      f.dirty = false
+      ctx.line(`✓ uloženo: ${f.path}`, 'g')
+    } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e') }
   }
-  const text = f.doc.toString(YAML_OPTS)
-  try {
-    await ctx.api.writeText(f.path, text)
-    f.original = text
-    f.dirty = false
-    ctx.line(`✓ uloženo: ${f.path}`, 'g')
-  } catch (err) { ctx.line(`✗ ${f.path} nejde uložit: ${err}`, 'e') }
 }
 
 async function loadCarriers() {

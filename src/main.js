@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event'
 import { api, inApp } from './api.js'
 import { STACKS } from './stacks.js'
 import { updateTray } from './tray.js'
-import { initProfiles, prepareProfiles, profilesView, afterRender, onProfilesClick, onProfilesInput, onProfilesEnter } from './profiles.js'
+import { initProfiles, prepareProfiles, profilesView, afterRender, syncProfileControls, onProfilesClick, onProfilesInput, onProfilesEnter } from './profiles.js'
 
 const stack = STACKS[0]
 const $ = s => document.querySelector(s)
@@ -213,7 +213,7 @@ function render(full = true) {
   // A refresh must not wipe what the user picked or typed in the command rows.
   if (!full && S.view === 'commands') return syncTargets()
   // Typed profile values live in the form until saved; a status refresh must not rebuild it.
-  if (!full && S.view === 'profiles') return
+  if (!full && S.view === 'profiles') return syncProfileControls()
   if (S.view === 'missing') return
   put($('#view'), S.view === 'commands' ? commands() : S.view === 'profiles' ? profilesView() : overview())
   if (S.view === 'commands') applyFilter()

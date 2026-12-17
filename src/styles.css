@@ -140,3 +140,4 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
 .save .clean{font-size:13px;color:var(--mut);margin-right:auto}
 @media(max-width:900px){.pf{grid-template-columns:minmax(0,1fr)}.yaml{position:static;max-height:300px}}
 .psh .pill,.fh .pill{flex:none}
+.tb input.bad{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--bg))}
