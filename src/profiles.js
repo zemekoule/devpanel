@@ -350,7 +350,8 @@ export async function onProfilesClick(b) {
   }
   if (d.pt) {
     if (d.pt === P.tab) return false
-    // The shown form stays bound to its tab until the new one is loaded.
+    // The shown form stays bound to its tab until every file is loaded: prepareProfiles then has nothing left to wait for.
+    await loadVersions()
     if (!P.files[d.pt]) await load(d.pt)
     P.tab = d.pt
     await prepareProfiles()
@@ -543,7 +544,7 @@ async function checkDisk() {
     for (const f of activeTabs().map(t => P.files[t])) {
       const was = f.original
       let disk
-      try { disk = await readOrNull(f.path) } catch { continue }
+      try { disk = await readOrNull(f.path); f.readError = '' } catch (err) { f.readError = String(err); continue }
       // A save during the read changes original; this answer then describes the file before it.
       if (f.original === was) f.stale = disk !== was
     }
@@ -553,9 +554,10 @@ async function checkDisk() {
 function showStale() {
   const bar = document.getElementById('pstale')
   if (!bar) return
-  const stale = activeTabs().map(t => P.files[t]).filter(f => f.stale)
-  bar.hidden = !stale.length
-  const html = stale.length ? `<b>${stale.length > 1 ? 'Soubory se změnily' : 'Soubor se změnil'} mimo panel.</b><span>${stale.map(f => `<code>${esc(f.path.split('/').slice(-3).join('/'))}</code>`).join(', ')} — editor ukazuje starší stav.${dirty() ? ' Načtením přijdeš o neuložené změny.' : ''}</span><button class="btn pri" type="button" data-preload>Načíst</button>` : ''
+  const files = activeTabs().map(t => P.files[t]), stale = files.filter(f => f.stale), broken = files.filter(f => f.readError)
+  const name = f => `<code>${esc(f.path.split('/').slice(-3).join('/'))}</code>`
+  bar.hidden = !stale.length && !broken.length
+  const html = stale.length || broken.length ? `<b>${stale.length ? `${stale.length > 1 ? 'Soubory se změnily' : 'Soubor se změnil'} mimo panel.` : 'Soubor nejde přečíst.'}</b><span>${stale.length ? `${stale.map(name).join(', ')} — editor ukazuje starší stav.` : ''}${broken.map(f => ` ${name(f)}: ${esc(f.readError)}`).join('')}${dirty() ? ' Načtením přijdeš o neuložené změny.' : ''}</span><button class="btn pri" type="button" data-preload>Načíst</button>` : ''
   if (bar._h !== html) { bar.innerHTML = html; bar._h = html }
 }
 
