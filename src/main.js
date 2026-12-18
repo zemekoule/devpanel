@@ -344,7 +344,7 @@ function settings() {
     if (e.target === ov || e.target.closest('[data-c]')) return close()
     if (!e.target.closest('[data-o]')) return
     const v = $('#sroot').value.trim().replace(/\/$/, '')
-    if (profilesDirty()) { $('#serr').textContent = 'Máš neuložené změny profilů — ulož je, nebo je zahoď přes „Načíst znovu".'; return }
+    if (profilesDirty()) { $('#serr').textContent = 'Máš neuložené změny profilů — ulož je, nebo je zahoď přes „Zahodit změny".'; return }
     if (!(await api.exists(v + '/Makefile').catch(() => false))) { $('#serr').textContent = 'V té složce není Makefile.'; return }
     store.set(rootKey, v)
     close()
