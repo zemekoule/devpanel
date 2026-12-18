@@ -150,3 +150,8 @@ code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
 @media(max-width:860px){.pgrid{grid-template-columns:minmax(0,1fr)}.psecs{flex-direction:row;flex-wrap:wrap;position:static}}
 .pfoot .fl{margin-right:0}
 .carrier{display:flex;align-items:center;gap:8px}.carrier input{flex:0 0 130px}.cname{font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip button.cl{width:auto;height:auto;border-radius:4px;color:inherit;padding:0 2px}
+.chip button.cl:hover{background:none;text-decoration:underline}
+.tb select.bad{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--bg))}
+.perr{list-style:none;margin:4px 0 0;padding:0;font-size:13px;color:var(--acc-ink)}.perr:empty{display:none}
+.psecs button.bad::after{content:"k opravě";font-size:12px;font-weight:400;color:var(--acc-ink)}
