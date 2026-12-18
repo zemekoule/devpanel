@@ -261,6 +261,15 @@ export function afterRender() {
 }
 // Save state and the dry-run target follow the files and the running containers without rebuilding the form.
 export function syncProfileControls() {
+  // Tabs come first: the error screen of a broken profile has them too, just no form.
+  const tabs = document.getElementById('ptabs')
+  if (!tabs) return
+  // A removed version without unsaved edits (e.g. right after saving them) has no tab any more: its form goes too.
+  if (!tabList().includes(P.tab)) { P.tab = 'base'; invalidate(); ctx.render(); return }
+  if ([...tabs.children].map(b => b.dataset.pt).join() !== tabList().join()) {
+    tabs.innerHTML = tabsHtml()
+    loadVersions().then(syncProfileControls)
+  }
   const st = document.getElementById('pstate')
   if (!st) return
   // Running versions change with status refreshes; the carrier suggestions follow without a rebuild.
@@ -280,13 +289,6 @@ export function syncProfileControls() {
   document.querySelector('[data-psave]').disabled = !d || bad
   document.querySelector('[data-pdiscard]').disabled = !d && !P.invalid.size
   // Versions read after the view opened (right after start) get their tabs without rebuilding the form.
-  // A removed version without unsaved edits (e.g. right after saving them) has no tab any more: its form goes too.
-  if (!tabList().includes(P.tab)) { P.tab = 'base'; invalidate(); ctx.render(); return }
-  const tabs = document.getElementById('ptabs')
-  if (tabs && [...tabs.children].map(b => b.dataset.pt).join() !== tabList().join()) {
-    tabs.innerHTML = tabsHtml()
-    loadVersions().then(syncProfileControls)
-  }
   checkDisk()
   showStale()
   for (const tb of document.querySelectorAll('[data-pt]')) {
@@ -532,9 +534,11 @@ async function checkDisk() {
   checking = true
   checkedAt = Date.now()
   try {
-    for (const f of Object.values(P.files)) {
+    // Only profiles that still have a tab: a removed version's file is no reason to reload the others.
+    for (const f of activeTabs().map(t => P.files[t])) {
       const was = f.original
-      const disk = await readOrNull(f.path).catch(() => was)
+      let disk
+      try { disk = await readOrNull(f.path) } catch { continue }
       // A save during the read changes original; this answer then describes the file before it.
       if (f.original === was) f.stale = disk !== was
     }
@@ -544,7 +548,7 @@ async function checkDisk() {
 function showStale() {
   const bar = document.getElementById('pstale')
   if (!bar) return
-  const stale = Object.values(P.files).filter(f => f.stale)
+  const stale = activeTabs().map(t => P.files[t]).filter(f => f.stale)
   bar.hidden = !stale.length
   const html = stale.length ? `<b>${stale.length > 1 ? 'Soubory se změnily' : 'Soubor se změnil'} mimo panel.</b><span>${stale.map(f => `<code>${esc(f.path.split('/').slice(-3).join('/'))}</code>`).join(', ')} — editor ukazuje starší stav.${dirty() ? ' Načtením přijdeš o neuložené změny.' : ''}</span><button class="btn pri" type="button" data-preload>Načíst</button>` : ''
   if (bar._h !== html) { bar.innerHTML = html; bar._h = html }
