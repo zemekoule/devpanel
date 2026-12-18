@@ -260,15 +260,18 @@ export function afterRender() {
   syncProfileControls()
 }
 // Save state and the dry-run target follow the files and the running containers without rebuilding the form.
+let loadingVersions = false
 export function syncProfileControls() {
   // Tabs come first: the error screen of a broken profile has them too, just no form.
   const tabs = document.getElementById('ptabs')
   if (!tabs) return
   // A removed version without unsaved edits (e.g. right after saving them) has no tab any more: its form goes too.
   if (!tabList().includes(P.tab)) { P.tab = 'base'; invalidate(); ctx.render(); return }
-  if ([...tabs.children].map(b => b.dataset.pt).join() !== tabList().join()) {
-    tabs.innerHTML = tabsHtml()
-    loadVersions().then(syncProfileControls)
+  if ([...tabs.children].map(b => b.dataset.pt).join() !== tabList().join()) tabs.innerHTML = tabsHtml()
+  // A version found after the editor opened is loaded here, so checks and the disk watch cover it too.
+  if (!loadingVersions && ctx.S.versions.some(v => !P.files[v.tag])) {
+    loadingVersions = true
+    loadVersions().finally(() => { loadingVersions = false }).then(syncProfileControls)
   }
   const st = document.getElementById('pstate')
   if (!st) return
