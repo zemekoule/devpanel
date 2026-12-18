@@ -350,6 +350,8 @@ export async function onProfilesClick(b) {
   }
   if (d.pt) {
     if (d.pt === P.tab) return false
+    // The shown form stays bound to its tab until the new one is loaded.
+    if (!P.files[d.pt]) await load(d.pt)
     P.tab = d.pt
     await prepareProfiles()
     return true
